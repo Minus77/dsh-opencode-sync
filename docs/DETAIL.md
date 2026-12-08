@@ -1,0 +1,75 @@
+# OpenCode Go live sync / OpenCode Go 官方模型同步
+
+## What it does / 功能
+
+This bundle owns the `opencode-go` LLM route directly, so all OpenCode Go
+models appear under **one** picker group instead of one group per wire
+protocol. The model catalog is rebuilt from the official listing endpoint
+(`GET https://opencode.ai/inference/go/v1/models`):
+
+- at every app start, immediately after the route registers;
+- again every `refreshHours` (default 1; `0` disables the timer);
+- every successful change publishes `llm/models-updated`, so an open model
+  picker reloads without restarting the app.
+
+### Resilience
+
+A boot-time sync runs before the credentials service may be ready, and the
+network can fail transiently, so the plugin never treats one failed attempt as
+the final answer:
+
+- each attempt resolves the credential reference afresh;
+- a failed sync retries on a backoff ladder (2 s, 5 s, 15 s, 45 s, 2 min,
+  5 min, then every 15 min) until it succeeds;
+- the last successful listing is cached at
+  `~/.cache/dsh-opencode-sync/models.json`, so an offline or blocked boot shows
+  the real upstream catalog instead of the stale build-time snapshot;
+- every attempt records its outcome in
+  `~/.cache/dsh-opencode-sync/status.json` (attempt time, source
+  `live`/`cache`/`shipped`, model count, added/removed ids, error) — read that
+  file first when the picker looks wrong.
+
+Merge policy per live entry:
+
+- Models the installed pi-ai catalog still describes keep their curated
+  objects (protocol, endpoint, compat, thinking levels, pricing).
+- Models only the live listing knows are built from that listing's own
+  metadata: wire protocol from `recommended_api`, endpoint from the
+  protocol's `base_url`, context/output limits, input modalities, reasoning
+  effort vocabulary, structured-output and system-update flags, and prices.
+- Models the gateway dropped are removed from the route.
+
+A failed or empty listing keeps the previous catalog serving (warnings in the
+log); the route never goes down because the listing endpoint changed shape.
+Authentication stays the `OPENCODE_GO_API_KEY` credential reference, resolved
+per request exactly as before.
+
+## Take-over contract / 接管约定
+
+The `llm-pi-ai` plugin must **not** declare an `opencode-go` route in this
+profile — its registration would collide with this one (`DUPLICATE_ADAPTER`).
+Its profile config here is empty on purpose. Do not add an `opencode-go`
+provider through the Models settings page; configure this route through this
+plugin instead.
+
+## Configuration / 配置
+
+Row `opencode-go-sync`, all fields optional:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs |
+| `displayName` | `OpenCode Go` | route key must stay `opencode-go`; this is the picker label |
+| `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
+| `attempts` | `3` | fetch attempts per sync before the backoff ladder takes over |
+| `refreshHours` | `1` | hours between refreshes after a success; `0` = once per boot |
+
+## Limitations / 已知边界
+
+- Reasoning levels for brand-new models follow the listing's effort
+  vocabulary with identity spellings; a model publishing no effort list gets
+  the conservative `low`/`medium`/`high` ladder.
+- A live entry whose `recommended_api` maps to no protocol this provider
+  serves is skipped with a warning rather than breaking the route.
+- Cache-write prices are recorded as 0 for new models (the gateway's catalog
+  convention); usage accounting still shows input/output/cache-read costs.

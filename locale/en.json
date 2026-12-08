@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OpenCode Go live sync",
+    "description": "Owns the opencode-go route as one model group and keeps its catalog synced with the official OpenCode Go gateway: refreshes at boot and every 6 hours, keeps curated catalog entries, builds new models from the gateway's own metadata, and drops models the gateway retired.",
+    "detail": "docs/DETAIL.md"
+  }
+}

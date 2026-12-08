@@ -1,0 +1,4 @@
+- insert:
+    - id: opencode-go-sync
+      name: dsh-opencode-sync
+      config: {}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "OpenCode Go 官方模型同步",
+    "description": "以单一分组接管 opencode-go 路由，模型目录与 OpenCode 官方网关保持同步：启动时和每 6 小时刷新一次；仍在线的模型沿用内置目录的精调参数，新模型按官方元数据构建，已下线模型自动移除。",
+    "detail": "docs/DETAIL.md"
+  }
+}

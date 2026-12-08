@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Original artwork: a terminal prompt bracket pair wrapped by a sync orbit -->
+  <rect x="6" y="6" width="116" height="116" rx="24" fill="#101418"/>
+  <rect x="6" y="6" width="116" height="116" rx="24" fill="none" stroke="#2dd4a7" stroke-width="4" opacity="0.55"/>
+  <path d="M 64 14 A 50 50 0 1 1 22 36" fill="none" stroke="#2dd4a7" stroke-width="7" stroke-linecap="round"/>
+  <path d="M 22 36 l -2 -16 l 16 6 z" fill="#2dd4a7"/>
+  <path d="M 64 114 A 50 50 0 1 1 106 92" fill="none" stroke="#3f9ddb" stroke-width="7" stroke-linecap="round" opacity="0.9"/>
+  <path d="M 106 92 l 2 16 l -16 -6 z" fill="#3f9ddb"/>
+  <g fill="#e8edf2" font-family="ui-monospace, Menlo, monospace" font-size="34" font-weight="700">
+    <text x="34" y="78">&lt;/&gt;</text>
+  </g>
+</svg>

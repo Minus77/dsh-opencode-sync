@@ -1,0 +1,159 @@
+# OpenCode Go Sync
+
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE) [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-plugin-3a42d6)](https://github.com/deepseek-ai/deepseek-harness)
+
+[中文](./README.md) · **English**
+
+A DeepSeek Harness plugin that serves every OpenCode Go model through **one route**, with the model list taken from the official OpenCode gateway instead of the static snapshot bundled with `pi-ai`. It syncs at boot and then hourly, so models the gateway adds become usable on their own and models it retires disappear — all under a single "OpenCode Go" group.
+
+## Why
+
+The `opencode-go` catalog inside `pi-ai` is a **build-time snapshot** (the shipped `opencode-go.json`; the copy this repo was written against was generated on 2026-10-15). The moment the gateway adds or retires a model, the list in DSH stops matching [opencode.ai/go](https://opencode.ai/go): it keeps models the site no longer serves, and misses models the site just published.
+
+`llm-pi-ai`'s configuration schema cannot express the fix either: a `models` entry cannot declare its own wire protocol, and the OpenCode Go gateway is mixed-protocol (Chat Completions / Responses / Anthropic Messages / Gemini). Adding the new models there means one route per protocol, which shows up as several groups in the picker.
+
+This plugin takes over the `opencode-go` route and reuses pi-ai's own OpenCode Go provider — all four protocol streams and the gateway's required `x-opencode-session` header ship with it — replacing only the model list:
+
+- **One group**: all 30 models under "OpenCode Go", never split by protocol.
+- **Follows the gateway**: the catalog comes from `GET https://opencode.ai/inference/go/v1/models`.
+- **Keeps curated entries**: models the installed snapshot still describes keep their own objects (protocol, compat switches, thinking levels, pricing).
+- **Fails safe**: a failed sync retries and falls back to the last good listing, never to the October snapshot.
+
+## Features
+
+| Capability | Detail |
+| --- | --- |
+| Single model group | All 30 official chat models under the one `opencode-go` route |
+| Gateway sync | At boot, then hourly after a success |
+| Merge policy | Curated catalog objects win per id; ids only the gateway knows are built from its metadata |
+| Auto retire | Models the gateway dropped leave the route |
+| Backoff retries | 2 s → 5 s → 15 s → 45 s → 2 min → 5 min → every 15 min until it succeeds |
+| Last good listing on disk | Serves the cached catalog when offline or blocked instead of a stale snapshot |
+| Status file | Every attempt writes `~/.cache/dsh-opencode-sync/status.json` |
+| Live UI refresh | Publishes `llm/models-updated` on a real change; an open picker updates without a restart |
+| Protocol aware | A new model's protocol comes from the gateway's `recommended_api`, its endpoint from that protocol's `base_url` |
+| Same credential | Still reads `OPENCODE_GO_API_KEY`, resolved per request, never persisted in plaintext |
+
+## Install
+
+Requires DeepSeek Harness `>= 0.2.2-rc.5` (for the `@deepseek-ai/dsh-llm-pi-ai` that exports `PiAiAdapter`) and `@earendil-works/pi-ai` `1.3.x`.
+
+### 1. Add this directory as a plugin (recommended)
+
+In DSH open **Plugins → Add plugin** and pick this repository's directory (the one holding `package.json` and `cordis.patch.yml`). The install links it into the profile and appends it to `dsh.profile.bundles`; it takes effect immediately.
+
+### 2. Confirm the profile loads it
+
+After installing, `~/.dsh/profiles/<profile>/package.json` should look like:
+
+```json
+{
+  "dependencies": {
+    "dsh-opencode-sync": "link:/absolute/path/to/dsh-opencode-sync"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["…", "dsh-opencode-sync"]
+    }
+  }
+}
+```
+
+**Required precondition**: `llm-pi-ai` must no longer declare an `opencode-go` route, or the two registrations collide with `DUPLICATE_ADAPTER`. Leave it with an empty config:
+
+```yaml
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config: {}
+```
+
+### Local development
+
+After editing `index.js` or anything under `lib/`, restart DSH: a linked local package needs a restart to load a fresh module generation, because HMR does not reload it.
+
+## Usage
+
+### Open
+
+The model picker gains exactly one **OpenCode Go** group, and expanding it lists every model the gateway currently serves. There is nothing else to switch on.
+
+### Switch models
+
+Pick any model and chat. Models still described by the installed `pi-ai` catalog (such as `glm-5.3` or `deepseek-v4.1-flash`) keep their thinking levels and pricing; new ones (such as `glm-5.4` or `qwen4-max`) take their levels from the gateway's `capabilities.reasoning.effort`.
+
+### Refresh
+
+Nothing manual. It syncs once at boot and hourly after that, retrying on a backoff ladder when it fails. To check the state, read the status file:
+
+```bash
+cat ~/.cache/dsh-opencode-sync/status.json
+```
+
+`ok: true` with `source: "live"` means the gateway's live listing is serving; `source: "cache"` means the last successful listing is; `source: "shipped"` means there was no cache and the bundled snapshot is in use.
+
+## Configuration
+
+Every field of the `opencode-go-sync` row is optional:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs |
+| `displayName` | `OpenCode Go` | picker group label; the route key stays `opencode-go` — do not change it |
+| `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
+| `refreshHours` | `1` | hours between refreshes after a success; `0` syncs once per boot |
+| `attempts` | `3` | fetch attempts per sync before the backoff ladder takes over |
+
+## How the sync works
+
+### Merge rules
+
+Entries are processed in the gateway's own order:
+
+1. **The installed catalog still describes the id** → its `pi-ai` model object is reused verbatim; protocol, endpoint, `compat`, thinking levels and pricing stay untouched.
+2. **Only the gateway knows the id** → it is built from gateway metadata: protocol from `recommended_api`, endpoint from that protocol's `base_url` (the Anthropic SDK appends `/v1` itself, so a trailing `/v1` is normalized away), capacities from `limit`, modalities from `modalities.input`, thinking levels from `capabilities.reasoning.effort`, and `compat` mirroring the patterns the installed catalog already uses per protocol.
+3. **The catalog has it, the gateway does not** → it leaves the route.
+
+### Failure and recovery
+
+A first sync can run before the credentials service is ready, and the network can fail transiently, so one failed attempt is never the final answer:
+
+- each attempt re-resolves the credential reference;
+- failures climb a backoff ladder (2 s → 5 s → 15 s → 45 s → 2 min → 5 min → every 15 min) until one succeeds;
+- the last successful listing is cached at `~/.cache/dsh-opencode-sync/models.json`, so an offline boot shows the real catalog;
+- every attempt records its outcome in `status.json` (time, source, model count, added/removed ids, error);
+- a real change publishes `llm/models-updated`, so open surfaces reload.
+
+## Known limits
+
+- **A take-over plugin**: do not configure an `opencode-go` route in `llm-pi-ai` or on the Models page; registrations would collide. That is the design, not a bug.
+- **Thinking levels are inferred** when the gateway publishes no `effort` vocabulary: a new model then gets the conservative `low` / `medium` / `high` ladder. If the gateway rejects a level, edit that entry's `reasoningEfforts`.
+- **An unknown protocol is skipped**: if the gateway publishes a model on a protocol this provider does not serve, that model is skipped and reported in the log and in `skipped` inside `status.json`; the rest of the route keeps working.
+- **Cache-write price records as 0** for newly built models; input, output and cache-read prices are carried over.
+- **The UI is only notified on change**: an unchanged listing does not re-announce itself.
+- **Verified on the macOS desktop profile only**; other compositions (no credential seam, no attachment service) were not exercised.
+
+## Development
+
+```text
+index.js           plugin entry: route registration, credential resolution, sync scheduling, status
+lib/models.js      pure functions: gateway listing × installed catalog → model list (no harness deps)
+lib/store.js       pure functions: listing cache and status file
+cordis.patch.yml   the plugin row insert
+locale/            plugin page title and description (zh / en)
+docs/DETAIL.md     the plugin detail page body
+icon.svg           plugin icon
+```
+
+Design notes:
+
+- **Reuse, not reimplementation**: `stream` / `streamSimple` delegate to pi-ai's `opencodeGoProvider()`, so all four protocols and the `x-opencode-session` header need no local copy. Only `getModels()` is replaced.
+- **Offline-testable**: nothing under `lib/` imports a harness service, so the merge and cache logic runs under plain Node.
+- **Observable by default**: for any "the list looks wrong" question, read `status.json` first, then grep the log for `opencode-go-sync:`.
+
+## Privacy
+
+The plugin makes exactly one outbound request: it asks `https://opencode.ai/inference/go/v1/models` for the model list with your API key. It never sends conversation content, prompts or file paths. Two things land on disk, both under `~/.cache/dsh-opencode-sync/`: the model listing cache and the sync status, and neither contains the API key.
+
+## License
+
+[MIT](./LICENSE) © 2026 Lewis Wu

@@ -1,0 +1,159 @@
+# OpenCode Go 模型同步 · OpenCode Go Sync
+
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE) [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-plugin-3a42d6)](https://github.com/deepseek-ai/deepseek-harness)
+
+**中文** · [English](./README_en.md)
+
+一个 DeepSeek Harness 插件：用**一条路由**提供 OpenCode Go 的全部模型，模型列表直接来自 OpenCode 官方网关，而不是 `pi-ai` 打包时的静态快照。启动时同步一次，之后每小时同步；新增的模型自动可用，下线的模型自动消失，全程只有一个 "OpenCode Go" 分组。
+
+## 它解决什么问题
+
+`pi-ai` 里的 `opencode-go` 模型表是**构建时快照**（随包发布的 `opencode-go.json`，本仓库对照的版本生成于 2026-10-15）。官方网关一上新模型、一下线旧模型，DSH 里的列表就和 [opencode.ai/go](https://opencode.ai/go) 对不上：既有官网早就没有的模型，也没有官网刚上的模型。
+
+同时，`llm-pi-ai` 的配置 schema 表达不了这件事：`models` 条目不能单独声明 wire 协议，而 OpenCode Go 网关是四协议混合（Chat Completions / Responses / Anthropic Messages / Gemini）。想补上新模型，只能每种协议拆一条路由，界面上就会冒出好几个分组。
+
+这个插件接管 `opencode-go` 这一条路由，复用 `pi-ai` 自带的 OpenCode Go provider（四套协议流、网关要求的 `x-opencode-session` 请求头都在里面），只替换它的模型列表：
+
+- **一个分组**：30 个模型全在 "OpenCode Go" 下，不再按协议拆开。
+- **跟着官方走**：模型表来自 `GET https://opencode.ai/inference/go/v1/models`，增删即时生效。
+- **不丢精调参数**：仍在线的模型沿用 `pi-ai` 内置条目（协议、兼容开关、思考档位、定价原样保留）。
+- **失败不致命**：同步失败重试并退回上次成功的列表，不会因为一次网络抖动退回 2026-10 的旧快照。
+
+## 功能
+
+| 能力 | 说明 |
+| --- | --- |
+| 单一模型分组 | 官方 30 个 chat 模型全部挂在 `opencode-go` 一条路由下 |
+| 官方目录同步 | 启动即同步，成功后每小时刷新一次 |
+| 合并策略 | 内置目录仍描述的模型保留其精调对象；只有官方列表知道的模型按官方元数据构建 |
+| 自动下线 | 官方列表里没有的模型从路由移除 |
+| 失败退避重试 | 2s → 5s → 15s → 45s → 2min → 5min → 每 15 分钟，直到成功 |
+| 上次成功列表落盘 | 离线或受阻时用缓存列表提供服务，而不是过期快照 |
+| 状态文件 | 每次尝试写 `~/.cache/dsh-opencode-sync/status.json`，一眼定位"列表为什么不对" |
+| 实时刷新界面 | 同步到变化后广播 `llm/models-updated`，打开着的模型选择器无需重启即更新 |
+| 协议自适应 | 新模型的协议取自官方 `recommended_api`，端点取自该协议的 `base_url` |
+| 凭据沿用 | 仍然读 `OPENCODE_GO_API_KEY`，逐请求解析，不落盘明文 |
+
+## 安装
+
+要求：DeepSeek Harness `>= 0.2.2-rc.5`（需要导出 `PiAiAdapter` 的 `@deepseek-ai/dsh-llm-pi-ai`），`@earendil-works/pi-ai` `1.3.x`。
+
+### 1. 添加本目录为插件（推荐）
+
+在 DSH 里打开 **插件 → 添加插件**，选择本仓库所在目录（含 `package.json` 与 `cordis.patch.yml`）。安装动作会把它链接进 profile 并加入 `dsh.profile.bundles`，随后立即生效。
+
+### 2. 确认 profile 已加载它
+
+安装后，`~/.dsh/profiles/<profile>/package.json` 应当形如：
+
+```json
+{
+  "dependencies": {
+    "dsh-opencode-sync": "link:/absolute/path/to/dsh-opencode-sync"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["…", "dsh-opencode-sync"]
+    }
+  }
+}
+```
+
+**关键前置**：`llm-pi-ai` 不能再声明 `opencode-go` 路由，否则两条注册会撞 `DUPLICATE_ADAPTER`。把它留成空配置即可：
+
+```yaml
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config: {}
+```
+
+### 本地开发
+
+改完 `index.js` 或 `lib/` 下的文件后需要重启 DSH：链接安装的本地包必须重启才能换到新的模块代，HMR 不会热加载它。
+
+## 使用
+
+### 打开
+
+模型选择器里只会多出一个 **OpenCode Go** 分组，展开即是官方当前的全部模型；不需要任何额外开关。
+
+### 切换模型
+
+选中任意模型即可对话。仍在 `pi-ai` 内置目录里的模型（如 `glm-5.3`、`deepseek-v4.1-flash`）保留原有思考档位与定价；新模型（如 `glm-5.4`、`qwen4-max`）的思考档位来自官方 `capabilities.reasoning.effort`。
+
+### 刷新
+
+无需手动操作。启动同步一次，成功后每小时一次；失败按退避阶梯重试。想立刻确认状态，读状态文件：
+
+```bash
+cat ~/.cache/dsh-opencode-sync/status.json
+```
+
+`ok: true` 加 `source: "live"` 表示正在用官方实时列表；`source: "cache"` 表示用了上次成功的缓存；`source: "shipped"` 表示连缓存都没有，正在用内置快照。
+
+## 配置
+
+插件行（`opencode-go-sync`）的全部字段都是可选的：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | 请求与同步使用的凭据引用 |
+| `displayName` | `OpenCode Go` | 选择器里的分组名；路由键固定为 `opencode-go`，不要改 |
+| `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | 模型列表端点 |
+| `refreshHours` | `1` | 成功后的刷新间隔（小时）；`0` 表示每次启动只同步一次 |
+| `attempts` | `3` | 单次同步的请求尝试次数，之后交给退避阶梯 |
+
+## 同步机制
+
+### 合并规则
+
+按官方列表顺序逐条处理：
+
+1. **内置目录仍描述该 id** → 直接沿用 `pi-ai` 的模型对象，协议、端点、`compat`、思考档位、定价一个不改；
+2. **只有官方列表知道该 id** → 按官方元数据构建：协议取 `recommended_api`，端点取该协议的 `base_url`（Anthropic SDK 自己补 `/v1`，因此规范化掉尾部 `/v1`），上下文与输出上限取 `limit`，模态取 `modalities.input`，思考档位取 `capabilities.reasoning.effort`，`compat` 按各协议在内置目录里的既有写法镜像；
+3. **内置目录有、官方列表没有** → 从路由移除。
+
+### 失败与恢复
+
+首次同步可能早于凭据服务就绪，网络也可能抖动，因此单次失败**不是**最终结论：
+
+- 每次尝试重新解析凭据引用；
+- 失败进入退避阶梯（2s → 5s → 15s → 45s → 2min → 5min → 每 15 分钟）直到成功；
+- 上次成功的官方列表缓存到 `~/.cache/dsh-opencode-sync/models.json`，离线启动也显示真实目录；
+- 每次尝试写 `status.json`（时间、来源、模型数、增删、错误）；
+- 同步到变化后广播 `llm/models-updated`，界面即时刷新。
+
+## 已知边界
+
+- **接管式插件**：`llm-pi-ai` 或 Models 设置页不要再配置 `opencode-go`，否则注册冲突；这是设计要求，不是 bug。
+- **思考档位是推断**：官方若未公布 `effort` 词汇，新模型使用保守的 `low` / `medium` / `high` 阶梯；某档位被网关拒绝时，改该条目的 `reasoningEfforts` 即可。
+- **未知协议会被跳过**：官方若上线本 provider 不支持的协议，该模型跳过并在日志与 `status.json` 的 `skipped` 中说明，不会拖垮整条路由。
+- **缓存写价记账为 0**：新模型的 `cacheWrite` 记为 0，输入 / 输出 / 缓存读价照常。
+- **列表变化才广播**：内容未变化时不重复通知界面。
+- **只在 macOS 桌面 profile 上验证过**；其他组合（无凭据桥、无附件服务）未逐一测试。
+
+## 开发
+
+```text
+index.js           插件入口：路由注册、凭据解析、同步调度、状态文件
+lib/models.js      纯函数：官方列表 × 内置目录 → 模型列表（无 harness 依赖，可离线测试）
+lib/store.js       纯函数：列表缓存与状态读写
+cordis.patch.yml   插入 opencode-go-sync 插件行
+locale/            插件页标题与描述（zh / en）
+docs/DETAIL.md     插件详情页正文
+icon.svg           插件图标
+```
+
+设计要点：
+
+- **复用而非重写**：`stream` / `streamSimple` 委托给 `pi-ai` 的 `opencodeGoProvider()`，因此四种协议与 `x-opencode-session` 头不必在本项目里实现一遍；本项目只替换 `getModels()`。
+- **可离线验证**：`lib/` 下的模块不 import 任何 harness 服务，可以直接用 Node 跑合并与缓存逻辑。
+- **状态可观测**：任何"列表不对"的问题，先看 `status.json`，再看日志里的 `opencode-go-sync:` 前缀。
+
+## 隐私
+
+插件只做一件事对外的请求：带着你的 API key 向 `https://opencode.ai/inference/go/v1/models` 取模型列表。它不发送任何会话内容、提示词或文件路径。本地只落两类数据：模型列表缓存与同步状态，均在 `~/.cache/dsh-opencode-sync/` 下，**不含 API key**。
+
+## 许可证
+
+[MIT](./LICENSE) © 2026 Lewis Wu
