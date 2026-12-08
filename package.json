@@ -1,7 +1,6 @@
 {
   "name": "dsh-opencode-sync",
   "version": "1.1.0",
-  "private": true,
   "type": "module",
   "description": "DeepSeek Harness plugin: serves every OpenCode Go model through one picker group and keeps the catalog in sync with the official OpenCode gateway.",
   "exports": {
