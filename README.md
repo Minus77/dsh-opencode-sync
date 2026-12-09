@@ -152,7 +152,7 @@ icon.svg           插件图标
 设计要点：
 
 - **复用而非重写**：`stream` / `streamSimple` 委托给 `pi-ai` 的 `opencodeGoProvider()`，因此四种协议与 `x-opencode-session` 头不必在本项目里实现一遍；本项目只替换 `getModels()`。
-- **可离线验证**：`lib/` 下的模块不 import 任何 harness 服务，可以直接用 Node 跑合并与缓存逻辑。
+- **可离线验证**：`lib/` 下的模块不 import 任何 harness 服务，`npm test` 直接用 Node 跑合并与缓存逻辑。
 - **状态可观测**：任何"列表不对"的问题，先看 `status.json`，再看日志里的 `opencode-go-sync:` 前缀。
 
 ## 隐私

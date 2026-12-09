@@ -52,5 +52,8 @@
     "opencode-go",
     "model-catalog",
     "llm-provider"
-  ]
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  }
 }
