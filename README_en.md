@@ -151,7 +151,7 @@ icon.svg           plugin icon
 Design notes:
 
 - **Reuse, not reimplementation**: `stream` / `streamSimple` delegate to pi-ai's `opencodeGoProvider()`, so all four protocols and the `x-opencode-session` header need no local copy. Only `getModels()` is replaced.
-- **Offline-testable**: nothing under `lib/` imports a harness service, so the merge and cache logic runs under plain Node.
+- **Offline-testable**: nothing under `lib/` imports a harness service, so `npm test` exercises the merge and cache logic under plain Node.
 - **Observable by default**: for any "the list looks wrong" question, read `status.json` first, then grep the log for `opencode-go-sync:`.
 
 ## Privacy
