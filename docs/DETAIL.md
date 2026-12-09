@@ -37,7 +37,7 @@ Merge policy per live entry:
   metadata: wire protocol from `recommended_api`, endpoint from the
   protocol's `base_url`, context/output limits, input modalities, reasoning
   effort vocabulary, structured-output and system-update flags, and prices.
-- Models the gateway dropped are retained by default (`keepShippedModels`), so a refresh never removes a model a running session may still be using; set `keepShippedModels: false` to mirror the gateway exactly.
+- Models the gateway dropped are removed, so the picker mirrors the gateway; set `keepShippedModels: true` to keep installed-catalog entries instead (a retired model then fails at request time).
 
 A failed or empty listing keeps the previous catalog serving (warnings in the
 log); the route never goes down because the listing endpoint changed shape.
@@ -66,7 +66,7 @@ Row `opencode-go-sync`, all fields optional:
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
 | `attempts` | `3` | fetch attempts per sync before the backoff ladder takes over |
 | `refreshHours` | `1` | hours between refreshes after a success; `0` = once per boot |
-| `keepShippedModels` | `true` | keep installed-catalog ids the live listing omits; `false` mirrors the gateway |
+| `keepShippedModels` | `false` | mirror the gateway (drop omitted ids); `true` keeps installed-catalog ids the live listing omits |
 
 ## Limitations / 已知边界
 
@@ -77,6 +77,6 @@ Row `opencode-go-sync`, all fields optional:
   serves is skipped with a warning rather than breaking the route.
 - Cache-write prices are recorded as 0 for new models (the gateway's catalog
   convention); usage accounting still shows input/output/cache-read costs.
-- A retained model (`keepShippedModels`) that the gateway really retired fails
-  at request time with the upstream's error; switch models or set the flag to
-  `false`.
+- With `keepShippedModels: true`, a retained model that the gateway really
+  retired fails at request time with the upstream's error; switch models or
+  turn the flag off.

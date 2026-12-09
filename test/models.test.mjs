@@ -36,20 +36,20 @@ const live = [
   { id: 'weird', type: 'chat', recommended_api: 'unknown-wire' },
 ]
 
-test('keeps installed-catalog models the live listing dropped', () => {
+test('mirrors the gateway by default: retired catalog ids are dropped', () => {
   const { models, skipped } = buildModelList(shippedById, live, knownApis, 'opencode-go')
+  assert.deepEqual(models.map((model) => model.id), ['deepseek-v4.1-flash', 'glm-5.4'])
+  assert.deepEqual(skipped, ['weird: protocol "unknown-wire" is not served by this provider'])
+})
+
+test('keeps them only when a stable list is requested', () => {
+  const { models } = buildModelList(shippedById, live, knownApis, 'opencode-go', { keepShipped: true })
   assert.deepEqual(models.map((model) => model.id), [
     'deepseek-v4.1-flash',
     'glm-5.4',
     'glm-5.2',
     'gemini-4-argon-contributor',
   ])
-  assert.deepEqual(skipped, ['weird: protocol "unknown-wire" is not served by this provider'])
-})
-
-test('drops them when strict mirroring is requested', () => {
-  const { models } = buildModelList(shippedById, live, knownApis, 'opencode-go', { keepShipped: false })
-  assert.deepEqual(models.map((model) => model.id), ['deepseek-v4.1-flash', 'glm-5.4'])
 })
 
 test('reuses the curated catalog object verbatim', () => {
@@ -67,9 +67,9 @@ test('builds new models from their own metadata', () => {
   assert.equal(built.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
 })
 
-test('an empty listing still serves the installed catalog', () => {
-  assert.equal(buildModelList(shippedById, [], knownApis, 'opencode-go').models.length, 3)
-  assert.deepEqual(buildModelList(shippedById, [], knownApis, 'opencode-go', { keepShipped: false }).models, [])
+test('an empty listing serves nothing by default and the catalog when asked', () => {
+  assert.deepEqual(buildModelList(shippedById, [], knownApis, 'opencode-go').models, [])
+  assert.equal(buildModelList(shippedById, [], knownApis, 'opencode-go', { keepShipped: true }).models.length, 3)
 })
 
 test('liveChatIds reports chat entries in listing order', () => {

@@ -12,9 +12,8 @@
  *   - ids the installed catalog still describes keep their curated objects;
  *   - ids only the live listing knows are built from the listing's own
  *     protocol, endpoint, capacity, reasoning, and pricing metadata;
- *   - ids the gateway stopped advertising are retained by default (see
- *     `keepShippedModels`), so installing or updating the plugin never makes
- *     a model the picker already offered disappear mid-task.
+ *   - ids the gateway stopped advertising leave the route, unless
+ *     `keepShippedModels` asks for a stable list that keeps them.
  *
  * Ownership hand-over, because a takeover must never orphan the route:
  *   - the profile's `llm-pi-ai` row may still declare `opencode-go`. In that
@@ -54,7 +53,7 @@ export const name = 'opencode-go-sync'
 export const inject = ['llm']
 
 /** Plugin version, recorded in the status file and the log lines below. */
-export const VERSION = '1.2.1'
+export const VERSION = '1.2.2'
 
 export const Config = z.object({
   /** Credential reference resolved per request and for each refresh. */
@@ -69,11 +68,11 @@ export const Config = z.object({
   attempts: z.number().default(3),
   /**
    * Keep every model the installed pi-ai catalog describes even when the live
-   * listing no longer advertises it. On by default: a model the picker already
-   * offered must not vanish underneath a running task. Set to false to mirror
-   * the gateway exactly and drop retired models.
+   * listing no longer advertises it. Off by default: the picker mirrors the
+   * gateway, so retired models disappear. Turn it on when a stable list
+   * matters more than an exact mirror.
    */
-  keepShippedModels: z.boolean().default(true),
+  keepShippedModels: z.boolean().default(false),
 })
 
 const ROUTE = 'opencode-go'
@@ -92,7 +91,7 @@ export function apply(ctx, config) {
   const modelsUrl = config.modelsUrl
   const refreshMs = Math.max(Number(config.refreshHours) || 0, 0) * 3_600_000
   const attemptLimit = Math.max(Number(config.attempts) || 1, 1)
-  const keepShippedModels = config.keepShippedModels !== false
+  const keepShippedModels = config.keepShippedModels === true
 
   // The shipped provider contributes auth and the four protocol streams
   // (each wrapped with the gateway's required session header); only its

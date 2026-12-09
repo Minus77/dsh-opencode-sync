@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.2 — mirror the gateway again
+
+### Fixed
+
+- `keepShippedModels` now defaults to `false`: the picker mirrors the official
+  listing again, so retired models disappear. 1.2.0 turned retention on by
+  default, which left 12 retired ids (`glm-5.2`, `hy3`, `mimo-v2.5`, …)
+  selectable. Retention remains available as an explicit opt-in
+  (`keepShippedModels: true`) for a stable list; a retained model the gateway
+  really retired then fails at request time.
+- The install-safety work from 1.2.0 is unchanged: the route hand-over is
+  still non-destructive and never leaves the picker empty.
+
 ## 1.2.1 — status tells the truth about the served catalog
 
 ### Fixed
