@@ -54,7 +54,7 @@ export const name = 'opencode-go-sync'
 export const inject = ['llm']
 
 /** Plugin version, recorded in the status file and the log lines below. */
-export const VERSION = '1.2.0'
+export const VERSION = '1.2.1'
 
 export const Config = z.object({
   /** Credential reference resolved per request and for each refresh. */
@@ -154,9 +154,9 @@ export function apply(ctx, config) {
 
   const merge = (listing) => buildModelList(shippedById, listing, knownApis, ROUTE, { keepShipped: keepShippedModels })
 
-  const applyCatalog = (models, ids, nextSource) => {
+  const applyCatalog = (models, nextSource) => {
     profilesMap = new Map([[ROUTE, makeProfile(providerOf(models))]])
-    currentIds = ids
+    currentIds = models.map((model) => model.id)
     source = nextSource
   }
 
@@ -164,12 +164,12 @@ export function apply(ctx, config) {
   if (cached !== undefined) {
     const { models, skipped } = merge(cached)
     if (models.length > 0) {
-      applyCatalog(models, liveChatIds(cached), 'cache')
+      applyCatalog(models, 'cache')
       for (const reason of skipped) ctx.logger.debug(`${name}: cached listing skipped ${reason}`)
     }
   }
   if (profilesMap === undefined) {
-    applyCatalog([...shippedModels], shippedModels.map((model) => model.id), 'shipped')
+    applyCatalog([...shippedModels], 'shipped')
   }
 
   const profiles = () => profilesMap
@@ -333,10 +333,13 @@ export function apply(ctx, config) {
         const { models, skipped } = merge(listing)
         if (models.length === 0) throw new Error('listing produced no serviceable models')
         for (const why of skipped) ctx.logger.warn(`${name}: skipped ${why}`)
-        const ids = liveChatIds(listing)
+        // Diff the served catalog, not the live listing: with
+        // `keepShippedModels` a model the gateway stopped listing is still
+        // selectable, so reporting it as removed would be a lie.
         const previous = currentIds
         const firstLiveCatalog = source !== 'live'
-        applyCatalog(models, ids, 'live')
+        applyCatalog(models, 'live')
+        const ids = currentIds
         writeCache(listing)
         const added = ids.filter((id) => !previous.includes(id))
         const removed = previous.filter((id) => !ids.includes(id))
@@ -362,7 +365,7 @@ export function apply(ctx, config) {
         ctx.logger.info(
           `${name}: synced ${models.length} models (${reason})`
           + `${added.length === 0 ? '' : `; added ${added.join(', ')}`}`
-          + `${removed.length === 0 ? '' : `; no longer listed ${removed.join(', ')}`}`,
+          + `${removed.length === 0 ? '' : `; removed ${removed.join(', ')}`}`,
         )
         return true
       } catch (error) {

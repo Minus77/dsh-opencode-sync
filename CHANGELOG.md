@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 — status tells the truth about the served catalog
+
+### Fixed
+
+- `status.json` (and the sync log line) now diff the **served** catalog, not
+  the raw live listing. With `keepShippedModels` on, models the gateway
+  stopped listing stay selectable, so 1.2.0 reported them under `removed`
+  even though the picker still offered them. `added`/`removed` now describe
+  exactly what changed in the route.
+
 ## 1.2.0 — installing must not invalidate the model list
 
 ### Fixed
