@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.3 — region errors stop impersonating bad keys
+
+### Fixed
+
+- OpenCode answers a region-locked model with
+  `403 {"type":"RegionError","message":"This model is not available in your country"}`.
+  pi-ai rendered the leading 403 and `dsh-llm-pi-ai` classified it as `AUTH`, so
+  the transcript blamed the API key. The terminal stream event is now rewritten
+  before that classification: the message says the model is unavailable in the
+  current region, that the key is not the problem, and what to do instead.
+  Requests are otherwise untouched, and the original error stays available as
+  `cause` for logs.
+
+### Docs
+
+- Installing/taking over does **not** delete the `llm-pi-ai` provider profile or
+  its `OPENCODE_GO_API_KEY` credential. Only clear the `providers.opencode-go`
+  block in `cordis.patch.yml`; using **Delete provider** on the Models page also
+  deletes the credential, which is DSH's normal delete behavior. Both READMEs now
+  spell this out.
+
 ## 1.2.2 — mirror the gateway again
 
 ### Fixed

@@ -55,6 +55,21 @@ picker is never empty and a running task keeps its model. Empty the
 `opencode-go` provider under `llm-pi-ai` whenever convenient; do not add it
 again through the Models settings page, configure this route here instead.
 
+Only edit the config: removing the `providers.opencode-go` block keeps the
+`OPENCODE_GO_API_KEY` credential intact, and the plugin keeps resolving it.
+Using **Delete provider** on the Models page also deletes that credential (DSH's
+normal delete-provider behavior), which would make later requests fail with
+`MISSING_CREDENTIAL` — that is not the install doing it.
+
+## Region errors / 区域限制错误
+
+The Go gateway rejects a model marked `go.limited_regions` outside its
+supported countries with `403 RegionError`. The plugin rewrites the pi-ai
+terminal event's `errorMessage` before `dsh-llm-pi-ai` classifies it:
+the failure now reads as “model unavailable in the current region; the key is
+not the problem”, and it is no longer reported as `AUTH`. This keeps the
+mistake from sending users into a pointless API-key rotation.
+
 ## Configuration / 配置
 
 Row `opencode-go-sync`, all fields optional:

@@ -71,6 +71,8 @@ After installing, `~/.dsh/profiles/<profile>/package.json` should look like:
 
 The moment `llm-pi-ai` releases the route (hot reload or next boot), the plugin claims it inside the same `llm/adapters-updated` turn. The picker never empties, and a running task never dies from the hand-over.
 
+> **Remove the config, not the provider.** Delete only the `providers.opencode-go` block under `llm-pi-ai` in `cordis.patch.yml`; the `OPENCODE_GO_API_KEY` credential in `$DSH_HOME/.credentials.yaml` stays, and the plugin keeps using the same reference. Clicking **Delete provider** in **Settings → Models** also deletes that credential — that is DSH's normal delete-provider behavior, not something the plugin install does. If the credential was removed, the plugin reports `MISSING_CREDENTIAL` in `status.json`; saving the key once for `opencode-go` on the Models page writes it back, but that also re-declares the provider, so clear only the config again afterwards (the key stays).
+
 ### Local development
 
 After editing `index.js` or anything under `lib/`, restart DSH: a linked local package needs a restart to load a fresh module generation, because HMR does not reload it.
@@ -130,6 +132,7 @@ A first sync can run before the credentials service is ready, and the network ca
 ## Known limits
 
 - **A take-over plugin**: do not configure an `opencode-go` route in `llm-pi-ai` or on the Models page; registrations would collide. That is the design, not a bug.
+- **Region-limited models**: some models (e.g. `muse-ember-1.1-free`) carry the gateway's `limited_regions` flag and answer with `403 RegionError` outside supported countries. The plugin rewrites that into a clear “region not available” message instead of a bogus API-key/auth failure.
 - **Thinking levels are inferred** when the gateway publishes no `effort` vocabulary: a new model then gets the conservative `low` / `medium` / `high` ladder. If the gateway rejects a level, edit that entry's `reasoningEfforts`.
 - **An unknown protocol is skipped**: if the gateway publishes a model on a protocol this provider does not serve, that model is skipped and reported in the log and in `skipped` inside `status.json`; the rest of the route keeps working.
 - **Cache-write price records as 0** for newly built models; input, output and cache-read prices are carried over.

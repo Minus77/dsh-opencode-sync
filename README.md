@@ -70,6 +70,8 @@
 
 `llm-pi-ai` 释放路由的那一刻（热加载或下次启动），插件在同一轮 `llm/adapters-updated` 事件里接管，选择器不会出现空窗，正在跑的任务也不会因为路由换主而中断。
 
+> **注意：交接时只删配置，不要用“删除提供商”。** 只移除 `cordis.patch.yml` 里 `llm-pi-ai` 的 `providers.opencode-go` 段，`$DSH_HOME/.credentials.yaml` 里的 `OPENCODE_GO_API_KEY` 会原样保留，插件继续用同一引用请求。若在 **设置 → 模型** 里点 **删除提供商**，DSH 会同时删除该凭据；那不是插件安装造成的，而是删除提供商的正常行为（界面有提示）。凭据已被删时，插件会在 `status.json` 的 `error` 里报 `MISSING_CREDENTIAL`；在模型页为 `opencode-go` 保存一次密钥会把凭据写回，但这也会重新声明 provider，需再按上面的方式只清一次配置（密钥保留）。
+
 ### 本地开发
 
 改完 `index.js` 或 `lib/` 下的文件后需要重启 DSH：链接安装的本地包必须重启才能换到新的模块代，HMR 不会热加载它。
@@ -130,6 +132,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 ## 已知边界
 
 - **接管式插件**：`llm-pi-ai` 或 Models 设置页不要再配置 `opencode-go`。占用期间插件会等待而不是报错，但只有对方释放后它才会接管（`status.json` 的 `phase` 为 `route-busy` 即此状态）。
+- **区域限制模型**：部分模型（如 `muse-ember-1.1-free`）带官方 `limited_regions` 标记，网关对不支持的地区返回 `403 RegionError`。插件会把它改写为“当前地区不可用”，不再误报成 API Key / 认证错误。
 - **保留模式下的模型可能已下线**：开启 `keepShippedModels` 后，官方不再提供的模型仍会出现在列表里，选中它会在请求时报上游错误；默认关闭即严格跟随官方。
 - **思考档位是推断**：官方若未公布 `effort` 词汇，新模型使用保守的 `low` / `medium` / `high` 阶梯；某档位被网关拒绝时，改该条目的 `reasoningEfforts` 即可。
 - **未知协议会被跳过**：官方若上线本 provider 不支持的协议，该模型跳过并在日志与 `status.json` 的 `skipped` 中说明，不会拖垮整条路由。

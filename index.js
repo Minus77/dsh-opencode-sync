@@ -46,6 +46,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go'
 import z from '@deepseek-ai/schemastery'
 import { buildModelList, liveChatIds } from './lib/models.js'
+import { isRegionError, regionErrorText, rewriteRegionErrorEvent } from './lib/region-error.js'
 import { readCache, writeCache, writeStatus } from './lib/store.js'
 
 export const name = 'opencode-go-sync'
@@ -53,7 +54,7 @@ export const name = 'opencode-go-sync'
 export const inject = ['llm']
 
 /** Plugin version, recorded in the status file and the log lines below. */
-export const VERSION = '1.2.2'
+export const VERSION = '1.2.3'
 
 export const Config = z.object({
   /** Credential reference resolved per request and for each refresh. */
@@ -103,13 +104,32 @@ export function apply(ctx, config) {
   const shippedModels = shipped.getModels()
   const shippedById = new Map(shippedModels.map((model) => [model.id, model]))
   const knownApis = new Set(shippedModels.map((model) => model.api))
+  // OpenCode answers a region-locked model with `403 RegionError`; pi-ai renders
+  // that as a leading 403 and the adapter classifies it as AUTH, so the UI blames
+  // the API key. Rewrite the terminal event before that classification runs and
+  // keep the original error as the cause for logs.
+  const streamWithRegionGuidance = (run) => async function* (model, context, options) {
+    try {
+      for await (const event of await run.call(shipped, model, context, options)) {
+        yield rewriteRegionErrorEvent(event, model.id)
+      }
+    } catch (error) {
+      if (isRegionError(error?.message)) {
+        const friendly = new Error(regionErrorText(model.id, error.message))
+        friendly.cause = error
+        throw friendly
+      }
+      throw error
+    }
+  }
+
   const providerOf = (models) => ({
     id: ROUTE,
     name: displayName,
     auth: shipped.auth,
     getModels: () => models,
-    stream: (model, context, options) => shipped.stream(model, context, options),
-    streamSimple: (model, context, options) => shipped.streamSimple(model, context, options),
+    stream: streamWithRegionGuidance(shipped.stream),
+    streamSimple: streamWithRegionGuidance(shipped.streamSimple),
   })
 
   const makeProfile = (piProvider) => ({
