@@ -37,7 +37,7 @@ Merge policy per live entry:
   metadata: wire protocol from `recommended_api`, endpoint from the
   protocol's `base_url`, context/output limits, input modalities, reasoning
   effort vocabulary, structured-output and system-update flags, and prices.
-- Models the gateway dropped are removed from the route.
+- Models the gateway dropped are retained by default (`keepShippedModels`), so a refresh never removes a model a running session may still be using; set `keepShippedModels: false` to mirror the gateway exactly.
 
 A failed or empty listing keeps the previous catalog serving (warnings in the
 log); the route never goes down because the listing endpoint changed shape.
@@ -46,11 +46,14 @@ per request exactly as before.
 
 ## Take-over contract / 接管约定
 
-The `llm-pi-ai` plugin must **not** declare an `opencode-go` route in this
-profile — its registration would collide with this one (`DUPLICATE_ADAPTER`).
-Its profile config here is empty on purpose. Do not add an `opencode-go`
-provider through the Models settings page; configure this route through this
-plugin instead.
+This bundle owns `opencode-go`. While the `llm-pi-ai` row still declares an
+`opencode-go` provider, that adapter keeps the route: this plugin does **not**
+throw `DUPLICATE_ADAPTER` into the loader, it reports `phase: route-busy` in
+`status.json`, retries every 10 s, and claims the route the moment the other
+registration releases it — in the same `llm/adapters-updated` turn, so the
+picker is never empty and a running task keeps its model. Empty the
+`opencode-go` provider under `llm-pi-ai` whenever convenient; do not add it
+again through the Models settings page, configure this route here instead.
 
 ## Configuration / 配置
 
@@ -63,6 +66,7 @@ Row `opencode-go-sync`, all fields optional:
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
 | `attempts` | `3` | fetch attempts per sync before the backoff ladder takes over |
 | `refreshHours` | `1` | hours between refreshes after a success; `0` = once per boot |
+| `keepShippedModels` | `true` | keep installed-catalog ids the live listing omits; `false` mirrors the gateway |
 
 ## Limitations / 已知边界
 
@@ -73,3 +77,6 @@ Row `opencode-go-sync`, all fields optional:
   serves is skipped with a warning rather than breaking the route.
 - Cache-write prices are recorded as 0 for new models (the gateway's catalog
   convention); usage accounting still shows input/output/cache-read costs.
+- A retained model (`keepShippedModels`) that the gateway really retired fails
+  at request time with the upstream's error; switch models or set the flag to
+  `false`.

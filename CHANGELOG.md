@@ -1,0 +1,44 @@
+# Changelog
+
+## 1.2.0 — installing must not invalidate the model list
+
+### Fixed
+
+- **A take-over no longer collides with `llm-pi-ai`.** When the profile still
+  declares an `opencode-go` provider for `llm-pi-ai`, `registerAdapter()` used
+  to throw `DUPLICATE_ADAPTER` out of `apply()`. The plugin now treats an
+  occupied route as a normal state: the existing route keeps serving, the
+  failure is contained, `status.json` records `phase: route-busy`, and the
+  plugin retries every 10 s.
+- **The route is claimed the moment it is released.** A listener on
+  `llm/adapters-updated` claims `opencode-go` inside the same synchronous turn
+  that frees it, so there is no window in which the picker is empty, and a
+  running task keeps its model. No restart is required: emptying the
+  `llm-pi-ai` provider is enough.
+- **Installed-catalog models are no longer dropped by a live sync.** A model
+  the picker already offered could disappear as soon as the gateway stopped
+  listing it, including the model a running task was using. The merge now
+  keeps every id the installed `pi-ai` catalog describes (`keepShippedModels`,
+  default `true`); set `keepShippedModels: false` to mirror the gateway
+  exactly.
+- **Plugin disposal no longer throws.** The route registration handle is a
+  function; `registration.dispose()` raised a `TypeError` on every unload,
+  which is exactly what a live profile reload (installing a plugin) performs.
+- **A failed first sync no longer logs a stale `source`.** The change event is
+  decided from the pre-sync source, so the first successful sync always
+  announces itself.
+
+### Changed
+
+- The install instructions no longer require emptying `llm-pi-ai` before
+  adding the plugin; both orders are safe, and the hand-over is automatic.
+- Version is single-sourced in `index.js` (`VERSION`) and used in status
+  records, log lines, and the sync `User-Agent`.
+
+## 1.1.0
+
+- Initial release: takes over the `opencode-go` route, keeps one picker group,
+  syncs the catalog with `GET /inference/go/v1/models` at boot and hourly,
+  reuses curated `pi-ai` entries, builds new models from the gateway's
+  metadata, caches the last successful listing, retries with backoff, and
+  records every attempt in `~/.cache/dsh-opencode-sync/status.json`.

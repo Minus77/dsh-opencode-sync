@@ -4,7 +4,7 @@
 
 **中文** · [English](./README_en.md)
 
-一个 DeepSeek Harness 插件：用**一条路由**提供 OpenCode Go 的全部模型，模型列表直接来自 OpenCode 官方网关，而不是 `pi-ai` 打包时的静态快照。启动时同步一次，之后每小时同步；新增的模型自动可用，下线的模型自动消失，全程只有一个 "OpenCode Go" 分组。
+一个 DeepSeek Harness 插件：用**一条路由**提供 OpenCode Go 的全部模型，模型列表直接来自 OpenCode 官方网关，而不是 `pi-ai` 打包时的静态快照。启动时同步一次，之后每小时同步；新增的模型自动可用，官方列表里没有的模型默认保留（不会在你使用中突然消失），全程只有一个 "OpenCode Go" 分组。
 
 ## 它解决什么问题
 
@@ -14,7 +14,7 @@
 
 这个插件接管 `opencode-go` 这一条路由，复用 `pi-ai` 自带的 OpenCode Go provider（四套协议流、网关要求的 `x-opencode-session` 请求头都在里面），只替换它的模型列表：
 
-- **一个分组**：30 个模型全在 "OpenCode Go" 下，不再按协议拆开。
+- **一个分组**：全部 chat 模型都在 "OpenCode Go" 下，不再按协议拆开。
 - **跟着官方走**：模型表来自 `GET https://opencode.ai/inference/go/v1/models`，增删即时生效。
 - **不丢精调参数**：仍在线的模型沿用 `pi-ai` 内置条目（协议、兼容开关、思考档位、定价原样保留）。
 - **失败不致命**：同步失败重试并退回上次成功的列表，不会因为一次网络抖动退回 2026-10 的旧快照。
@@ -23,10 +23,11 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 单一模型分组 | 官方 30 个 chat 模型全部挂在 `opencode-go` 一条路由下 |
+| 单一模型分组 | 官方全部 chat 模型挂在 `opencode-go` 一条路由下 |
 | 官方目录同步 | 启动即同步，成功后每小时刷新一次 |
 | 合并策略 | 内置目录仍描述的模型保留其精调对象；只有官方列表知道的模型按官方元数据构建 |
-| 自动下线 | 官方列表里没有的模型从路由移除 |
+| 模型不消失 | 官方列表里没有的内置模型默认保留，避免任务进行中模型被抽走；`keepShippedModels: false` 可恢复严格镜像 |
+| 接管不打断 | `llm-pi-ai` 仍占用 `opencode-go` 时，插件先让旧路由继续服务，对方释放后在同一轮事件里无缝接管：不重启、不空窗 |
 | 失败退避重试 | 2s → 5s → 15s → 45s → 2min → 5min → 每 15 分钟，直到成功 |
 | 上次成功列表落盘 | 离线或受阻时用缓存列表提供服务，而不是过期快照 |
 | 状态文件 | 每次尝试写 `~/.cache/dsh-opencode-sync/status.json`，一眼定位"列表为什么不对" |
@@ -59,13 +60,15 @@
 }
 ```
 
-**关键前置**：`llm-pi-ai` 不能再声明 `opencode-go` 路由，否则两条注册会撞 `DUPLICATE_ADAPTER`。把它留成空配置即可：
+**接管顺序：先装插件，再清空 `llm-pi-ai`（顺序反了也没关系）。** 插件装好后，如果 `llm-pi-ai` 还声明着 `opencode-go`，插件不会报错、也不会抢：原路由继续服务，`status.json` 记一条 `route-busy`，每 10 秒重试一次。把那段配置清空：
 
 ```yaml
 - id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config: {}
 ```
+
+`llm-pi-ai` 释放路由的那一刻（热加载或下次启动），插件在同一轮 `llm/adapters-updated` 事件里接管。接管前后的模型列表是**内置目录的超集**，因此选择器不会空，正在跑的任务也不会因为路由换主而中断。
 
 ### 本地开发
 
@@ -102,6 +105,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | 模型列表端点 |
 | `refreshHours` | `1` | 成功后的刷新间隔（小时）；`0` 表示每次启动只同步一次 |
 | `attempts` | `3` | 单次同步的请求尝试次数，之后交给退避阶梯 |
+| `keepShippedModels` | `true` | 官方列表里没有的内置模型是否保留；`false` 表示严格镜像官方、下线即移除 |
 
 ## 同步机制
 
@@ -111,7 +115,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 
 1. **内置目录仍描述该 id** → 直接沿用 `pi-ai` 的模型对象，协议、端点、`compat`、思考档位、定价一个不改；
 2. **只有官方列表知道该 id** → 按官方元数据构建：协议取 `recommended_api`，端点取该协议的 `base_url`（Anthropic SDK 自己补 `/v1`，因此规范化掉尾部 `/v1`），上下文与输出上限取 `limit`，模态取 `modalities.input`，思考档位取 `capabilities.reasoning.effort`，`compat` 按各协议在内置目录里的既有写法镜像；
-3. **内置目录有、官方列表没有** → 从路由移除。
+3. **内置目录有、官方列表没有** → 默认保留（`keepShippedModels: true`）；设成 `false` 才从路由移除，严格跟随官方。
 
 ### 失败与恢复
 
@@ -125,7 +129,8 @@ cat ~/.cache/dsh-opencode-sync/status.json
 
 ## 已知边界
 
-- **接管式插件**：`llm-pi-ai` 或 Models 设置页不要再配置 `opencode-go`，否则注册冲突；这是设计要求，不是 bug。
+- **接管式插件**：`llm-pi-ai` 或 Models 设置页不要再配置 `opencode-go`。占用期间插件会等待而不是报错，但只有对方释放后它才会接管（`status.json` 的 `phase` 为 `route-busy` 即此状态）。
+- **保留的模型可能已下线**：`keepShippedModels` 默认保留内置目录里的模型，若官方确实不再提供，选中它会在请求时报上游错误；想严格跟随官方就把该字段设为 `false`。
 - **思考档位是推断**：官方若未公布 `effort` 词汇，新模型使用保守的 `low` / `medium` / `high` 阶梯；某档位被网关拒绝时，改该条目的 `reasoningEfforts` 即可。
 - **未知协议会被跳过**：官方若上线本 provider 不支持的协议，该模型跳过并在日志与 `status.json` 的 `skipped` 中说明，不会拖垮整条路由。
 - **缓存写价记账为 0**：新模型的 `cacheWrite` 记为 0，输入 / 输出 / 缓存读价照常。

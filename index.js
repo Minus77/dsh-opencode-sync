@@ -12,7 +12,20 @@
  *   - ids the installed catalog still describes keep their curated objects;
  *   - ids only the live listing knows are built from the listing's own
  *     protocol, endpoint, capacity, reasoning, and pricing metadata;
- *   - ids the gateway dropped disappear from the route.
+ *   - ids the gateway stopped advertising are retained by default (see
+ *     `keepShippedModels`), so installing or updating the plugin never makes
+ *     a model the picker already offered disappear mid-task.
+ *
+ * Ownership hand-over, because a takeover must never orphan the route:
+ *   - the profile's `llm-pi-ai` row may still declare `opencode-go`. In that
+ *     case another adapter owns the route and `registerAdapter` would throw
+ *     `DUPLICATE_ADAPTER`; this plugin treats that as a normal "not yet"
+ *     state, keeps the existing route (and its models) serving, and claims
+ *     the route automatically as soon as the owner releases it — no restart
+ *     and no window in which the picker is empty;
+ *   - every other registration failure is contained and retried instead of
+ *     escaping into the loader, so a broken plugin cannot take the model list
+ *     (or a running task) down with it.
  *
  * Resilience, because a boot-time sync is not enough:
  *   - the credential seam is resolved per attempt, so a first attempt that
@@ -25,10 +38,6 @@
  *     the real upstream catalog instead of the 2026-10 snapshot;
  *   - every attempt writes ~/.cache/dsh-opencode-sync/status.json, which is
  *     what makes "why is my list wrong" answerable after the fact.
- *
- * Take-over contract: llm-pi-ai's user config must not declare an
- * `opencode-go` route (its profile would race this registration with
- * DUPLICATE_ADAPTER). Leave that plugin's providers empty in the profile.
  *
  * @module dsh-opencode-sync
  */
@@ -44,6 +53,9 @@ export const name = 'opencode-go-sync'
 
 export const inject = ['llm']
 
+/** Plugin version, recorded in the status file and the log lines below. */
+export const VERSION = '1.2.0'
+
 export const Config = z.object({
   /** Credential reference resolved per request and for each refresh. */
   apiKeyEnv: z.string().default('OPENCODE_GO_API_KEY'),
@@ -55,12 +67,22 @@ export const Config = z.object({
   refreshHours: z.number().default(1),
   /** Total fetch attempts per sync before waiting for the next tick. */
   attempts: z.number().default(3),
+  /**
+   * Keep every model the installed pi-ai catalog describes even when the live
+   * listing no longer advertises it. On by default: a model the picker already
+   * offered must not vanish underneath a running task. Set to false to mirror
+   * the gateway exactly and drop retired models.
+   */
+  keepShippedModels: z.boolean().default(true),
 })
 
 const ROUTE = 'opencode-go'
 
 /** Delays before successive retries when a sync attempt fails. */
 const RETRY_LADDER_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000, 900_000]
+
+/** How often an unclaimed route is re-checked while its owner keeps it busy. */
+const ROUTE_RETRY_MS = 10_000
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
@@ -70,6 +92,7 @@ export function apply(ctx, config) {
   const modelsUrl = config.modelsUrl
   const refreshMs = Math.max(Number(config.refreshHours) || 0, 0) * 3_600_000
   const attemptLimit = Math.max(Number(config.attempts) || 1, 1)
+  const keepShippedModels = config.keepShippedModels !== false
 
   // The shipped provider contributes auth and the four protocol streams
   // (each wrapped with the gateway's required session header); only its
@@ -106,17 +129,30 @@ export function apply(ctx, config) {
     piProvider,
   })
 
+  const bootedAt = new Date().toISOString()
+  /** Route ownership state, reported in every status write until it changes. */
+  let routePhase = 'starting'
+  /** Status-file fields shared by every write, so one phase never erases another's facts. */
+  const statusBase = { bootedAt, version: VERSION }
+  const status = (patch) => writeStatus({
+    ...statusBase,
+    phase: routePhase,
+    lastAttemptAt: new Date().toISOString(),
+    ...patch,
+  })
+
   // Serve the best catalog available right now: the cached live listing when
   // one exists, else the installed snapshot. Either way the first sync
   // replaces it as soon as the gateway answers.
   let currentIds = []
   let source = 'shipped'
-  console.log('[opencode-go-sync] module loaded (v1.1)')
-  writeStatus({
-    bootedAt: new Date().toISOString(),
-    version: '1.1.0',
-    phase: 'module-loaded',
-  })
+
+  // `profilesMap` is reassigned on every catalog change; the adapter memoizes
+  // by its identity, which is what lets a running request keep the snapshot
+  // it started with.
+  let profilesMap
+
+  const merge = (listing) => buildModelList(shippedById, listing, knownApis, ROUTE, { keepShipped: keepShippedModels })
 
   const applyCatalog = (models, ids, nextSource) => {
     profilesMap = new Map([[ROUTE, makeProfile(providerOf(models))]])
@@ -124,10 +160,9 @@ export function apply(ctx, config) {
     source = nextSource
   }
 
-  let profilesMap
   const cached = readCache()
   if (cached !== undefined) {
-    const { models, skipped } = buildModelList(shippedById, cached, knownApis, ROUTE)
+    const { models, skipped } = merge(cached)
     if (models.length > 0) {
       applyCatalog(models, liveChatIds(cached), 'cache')
       for (const reason of skipped) ctx.logger.debug(`${name}: cached listing skipped ${reason}`)
@@ -176,8 +211,95 @@ export function apply(ctx, config) {
     },
   })
 
-  const registration = ctx.llm.registerAdapter([ROUTE], adapter)
-  ctx.effect(() => () => registration.dispose(), `${name}: route registration`)
+  // ---------------------------------------------------------------------
+  // Route ownership
+  // ---------------------------------------------------------------------
+
+  let registration
+  let retryTimer
+  let disposed = false
+  let busyReported = false
+  // `registerAdapter` announces the commit before it returns its handle, so a
+  // re-entrant listener would otherwise try to claim the route it is claiming.
+  let claiming = false
+
+  const claimRoute = (reason) => {
+    if (disposed || registration !== undefined || claiming) return registration !== undefined
+    claiming = true
+    try {
+      registration = ctx.llm.registerAdapter([ROUTE], adapter)
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer)
+        retryTimer = undefined
+      }
+      busyReported = false
+      routePhase = 'route-claimed'
+      ctx.logger.info(`${name}: provider route "${ROUTE}" is now served by this plugin (${reason})`)
+      status({ reason })
+      return true
+    } catch (error) {
+      const duplicate = error?.code === 'DUPLICATE_ADAPTER'
+      if (!busyReported || !duplicate) {
+        busyReported = true
+        if (duplicate) {
+          ctx.logger.warn(
+            `${name}: provider route "${ROUTE}" is still declared elsewhere (usually the llm-pi-ai row);`
+            + ' leaving that adapter serving and retrying. Clear llm-pi-ai\'s `opencode-go` provider to'
+            + ' hand the route over — this plugin takes it over immediately, without a restart.',
+          )
+        } else {
+          ctx.logger.error(`${name}: cannot register provider route "${ROUTE}": ${String(error?.message ?? error)}`)
+        }
+        routePhase = 'route-busy'
+        status({
+          routeOwnedElsewhere: true,
+          reason,
+          error: String(error?.message ?? error),
+        })
+      }
+      scheduleRetry()
+      return false
+    } finally {
+      claiming = false
+    }
+  }
+
+  const scheduleRetry = () => {
+    if (disposed || retryTimer !== undefined) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      claimRoute('retry')
+    }, ROUTE_RETRY_MS)
+    retryTimer.unref?.()
+  }
+
+  // A released route is announced through the registry event; claiming it in
+  // that same synchronous turn leaves no interval where neither adapter owns
+  // `opencode-go`.
+  ctx.on('llm/adapters-updated', () => { claimRoute('adapters-updated') })
+
+  ctx.effect(() => () => {
+    disposed = true
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+    if (registration !== undefined) {
+      const release = registration
+      registration = undefined
+      try {
+        release()
+      } catch (error) {
+        ctx.logger.warn(`${name}: releasing the provider route failed (${String(error?.message ?? error)})`)
+      }
+    }
+  }, `${name}: route registration`)
+
+  claimRoute('apply')
+
+  // ---------------------------------------------------------------------
+  // Catalog sync
+  // ---------------------------------------------------------------------
 
   /** One gateway round trip; returns the listing or throws. */
   const fetchListing = async () => {
@@ -186,7 +308,7 @@ export function apply(ctx, config) {
       headers: {
         Authorization: `Bearer ${key}`,
         Accept: 'application/json',
-        'User-Agent': 'dsh-opencode-sync/1.1 (DeepSeek Harness plugin)',
+        'User-Agent': `dsh-opencode-sync/${VERSION} (DeepSeek Harness plugin)`,
       },
       signal: AbortSignal.timeout(30_000),
     })
@@ -208,18 +330,17 @@ export function apply(ctx, config) {
     for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
       try {
         const listing = await fetchListing()
-        const { models, skipped } = buildModelList(shippedById, listing, knownApis, ROUTE)
+        const { models, skipped } = merge(listing)
         if (models.length === 0) throw new Error('listing produced no serviceable models')
         for (const why of skipped) ctx.logger.warn(`${name}: skipped ${why}`)
         const ids = liveChatIds(listing)
-        const added = ids.filter((id) => !currentIds.includes(id))
-        const removed = currentIds.filter((id) => !ids.includes(id))
+        const previous = currentIds
+        const firstLiveCatalog = source !== 'live'
         applyCatalog(models, ids, 'live')
         writeCache(listing)
-        writeStatus({
-          bootedAt: bootedAt,
-          version: '1.1.0',
-          lastAttemptAt: new Date().toISOString(),
+        const added = ids.filter((id) => !previous.includes(id))
+        const removed = previous.filter((id) => !ids.includes(id))
+        status({
           lastSuccessAt: new Date().toISOString(),
           ok: true,
           reason,
@@ -231,7 +352,7 @@ export function apply(ctx, config) {
           skipped,
           modelsUrl,
         })
-        if (added.length > 0 || removed.length > 0 || source !== 'live') {
+        if (added.length > 0 || removed.length > 0 || firstLiveCatalog) {
           try {
             ctx.emit('llm/models-updated', ROUTE)
           } catch (error) {
@@ -241,7 +362,7 @@ export function apply(ctx, config) {
         ctx.logger.info(
           `${name}: synced ${models.length} models (${reason})`
           + `${added.length === 0 ? '' : `; added ${added.join(', ')}`}`
-          + `${removed.length === 0 ? '' : `; removed ${removed.join(', ')}`}`,
+          + `${removed.length === 0 ? '' : `; no longer listed ${removed.join(', ')}`}`,
         )
         return true
       } catch (error) {
@@ -250,10 +371,7 @@ export function apply(ctx, config) {
         if (attempt < attemptLimit) await sleep(500 * attempt)
       }
     }
-    writeStatus({
-      bootedAt: bootedAt,
-      version: '1.1.0',
-      lastAttemptAt: new Date().toISOString(),
+    status({
       lastSuccessAt: undefined,
       ok: false,
       reason,
@@ -265,13 +383,13 @@ export function apply(ctx, config) {
     return false
   }
 
-  const bootedAt = new Date().toISOString()
   let timer
   let failureStreak = 0
   const schedule = (ms) => {
     if (timer !== undefined) clearTimeout(timer)
     if (!Number.isFinite(ms) || ms <= 0) return
     timer = setTimeout(() => { void tick('periodic') }, ms)
+    timer.unref?.()
   }
   const tick = async (reason) => {
     const ok = await syncOnce(reason)
@@ -287,5 +405,7 @@ export function apply(ctx, config) {
   }
 
   ctx.effect(() => () => { if (timer !== undefined) clearTimeout(timer) }, `${name}: sync timer`)
+
+  status({})
   void tick('boot')
 }

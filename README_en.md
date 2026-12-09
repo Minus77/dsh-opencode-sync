@@ -4,7 +4,7 @@
 
 [中文](./README.md) · **English**
 
-A DeepSeek Harness plugin that serves every OpenCode Go model through **one route**, with the model list taken from the official OpenCode gateway instead of the static snapshot bundled with `pi-ai`. It syncs at boot and then hourly, so models the gateway adds become usable on their own and models it retires disappear — all under a single "OpenCode Go" group.
+A DeepSeek Harness plugin that serves every OpenCode Go model through **one route**, with the model list taken from the official OpenCode gateway instead of the static snapshot bundled with `pi-ai`. It syncs at boot and then hourly, so models the gateway adds become usable on their own; models it retires stay available by default instead of vanishing mid-task — all under a single "OpenCode Go" group.
 
 ## Why
 
@@ -14,7 +14,7 @@ The `opencode-go` catalog inside `pi-ai` is a **build-time snapshot** (the shipp
 
 This plugin takes over the `opencode-go` route and reuses pi-ai's own OpenCode Go provider — all four protocol streams and the gateway's required `x-opencode-session` header ship with it — replacing only the model list:
 
-- **One group**: all 30 models under "OpenCode Go", never split by protocol.
+- **One group**: every chat model under "OpenCode Go", never split by protocol.
 - **Follows the gateway**: the catalog comes from `GET https://opencode.ai/inference/go/v1/models`.
 - **Keeps curated entries**: models the installed snapshot still describes keep their own objects (protocol, compat switches, thinking levels, pricing).
 - **Fails safe**: a failed sync retries and falls back to the last good listing, never to the October snapshot.
@@ -23,11 +23,13 @@ This plugin takes over the `opencode-go` route and reuses pi-ai's own OpenCode G
 
 | Capability | Detail |
 | --- | --- |
-| Single model group | All 30 official chat models under the one `opencode-go` route |
+| Single model group | Every official chat model under the one `opencode-go` route |
 | Gateway sync | At boot, then hourly after a success |
 | Merge policy | Curated catalog objects win per id; ids only the gateway knows are built from its metadata |
-| Auto retire | Models the gateway dropped leave the route |
+| Models never vanish | Installed-catalog models the gateway no longer lists are kept by default, so a running task never loses its model; `keepShippedModels: false` restores strict mirroring |
+| Uninterrupted takeover | While `llm-pi-ai` still owns `opencode-go`, the old route keeps serving; the plugin claims the route in the same event turn that releases it — no restart, no gap |
 | Backoff retries | 2 s → 5 s → 15 s → 45 s → 2 min → 5 min → every 15 min until it succeeds |
+| Retained models | `keepShippedModels` defaults to true; set false to mirror the gateway exactly |
 | Last good listing on disk | Serves the cached catalog when offline or blocked instead of a stale snapshot |
 | Status file | Every attempt writes `~/.cache/dsh-opencode-sync/status.json` |
 | Live UI refresh | Publishes `llm/models-updated` on a real change; an open picker updates without a restart |
@@ -59,13 +61,15 @@ After installing, `~/.dsh/profiles/<profile>/package.json` should look like:
 }
 ```
 
-**Required precondition**: `llm-pi-ai` must no longer declare an `opencode-go` route, or the two registrations collide with `DUPLICATE_ADAPTER`. Leave it with an empty config:
+**Take-over order: install the plugin first, empty `llm-pi-ai` whenever you like (either order works).** If `llm-pi-ai` still declares `opencode-go`, the plugin neither errors nor races: the existing route keeps serving, `status.json` records `route-busy`, and it retries every 10 s. Empty that config:
 
 ```yaml
 - id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config: {}
 ```
+
+The moment `llm-pi-ai` releases the route (hot reload or next boot), the plugin claims it inside the same `llm/adapters-updated` turn. The served list is a **superset of the installed catalog**, so the picker never empties and a running task never dies from the hand-over.
 
 ### Local development
 
