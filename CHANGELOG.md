@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.3.0 — OpenCode Go stays visible after the hand-over
+
+### Fixed
+
+- The built-in OpenCode Go row no longer disappears from **Settings → Models**
+  after this plugin takes the route. The cause was a missing surface, not
+  deleted configuration: taking over leaves `llm-pi-ai.providers` empty by
+  design, and DSH renders only providers the settings document still
+  configures, so the row vanished while the route kept serving. Nothing in the
+  sync path ever wrote settings, and refreshes still touch neither
+  `cordis.patch.yml` nor credentials.
+
+### Added
+
+- The plugin ships a browser half (`client.js`) that registers one card in the
+  `settings.models.footer` slot. The card appears exactly while this plugin
+  serves `opencode-go` and `llm-pi-ai` no longer configures it; it shows the
+  live route state and the API-key state, and stores the key. It writes only
+  the credential, never `llm-pi-ai` configuration.
+- 24 `node:test` cases cover the card state, the Remote join, key validation,
+  footer registration, a real Host-entry boot, and the published-manifest
+  version match. The runtime packages are dev dependencies now, so run
+  `npm install` before `npm test`.
+
+### Changed
+
+- `apiKeyEnv` is a volatile Config field now, so the browser half reads the
+  configured credential reference live; a change reaches the next request
+  without a restart.
+- The generic auto-generated settings page for the `opencode-go-sync` namespace
+  is suppressed, since the Models-page card is this plugin's surface.
+
+### Docs
+
+- Both READMEs and the plugin detail page explain the hand-over surface: the
+  built-in row is intentionally replaced by the footer card, the card is where
+  a missing key is stored, and refresh never rewrites `llm-pi-ai`
+  configuration. The `apiKeyEnv` row notes the field is volatile, and the
+  development notes cover `client.js` and the `npm install` step before
+  `npm test`.
+
 ## 1.2.3 — region errors stop impersonating bad keys
 
 ### Fixed

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "OpenCode Go live sync",
-    "description": "Owns the opencode-go route as one model group and keeps its catalog synced with the official OpenCode Go gateway: refreshes at boot and hourly, keeps curated catalog entries, builds new models from the gateway's own metadata, and drops models the gateway retired; it waits for the previous owner to release the route and takes over seamlessly, so neither the model list nor a running task is interrupted.",
+    "description": "Owns the opencode-go route as one model group and keeps its catalog synced with the official OpenCode Go gateway: refreshes at boot and hourly, keeps curated catalog entries, builds new models from the gateway's own metadata, and drops models the gateway retired; it waits for the previous owner to release the route and takes over seamlessly, so neither the model list nor a running task is interrupted. After the hand-over the built-in OpenCode Go row stops rendering; a plugin card at the bottom of the Models page shows the live and key state, stores the API key, and never rewrites llm-pi-ai configuration.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -28,6 +28,7 @@
 | 合并策略 | 内置目录仍描述的模型保留其精调对象；只有官方列表知道的模型按官方元数据构建 |
 | 严格跟随官方 | 官方列表里没有的模型从路由移除；`keepShippedModels: true` 可改成保留内置目录、只要列表稳定 |
 | 接管不打断 | `llm-pi-ai` 仍占用 `opencode-go` 时，插件先让旧路由继续服务，对方释放后在同一轮事件里无缝接管：不重启、不空窗 |
+| 接管后设置页仍有它 | 内置的 OpenCode Go 行在接管后不再渲染（DSH 模型页只列设置文档里配置的提供商），模型页底部改由本插件的卡片接手：实时状态、密钥状态、保存密钥 |
 | 失败退避重试 | 2s → 5s → 15s → 45s → 2min → 5min → 每 15 分钟，直到成功 |
 | 上次成功列表落盘 | 离线或受阻时用缓存列表提供服务，而不是过期快照 |
 | 状态文件 | 每次尝试写 `~/.cache/dsh-opencode-sync/status.json`，一眼定位"列表为什么不对" |
@@ -70,11 +71,13 @@
 
 `llm-pi-ai` 释放路由的那一刻（热加载或下次启动），插件在同一轮 `llm/adapters-updated` 事件里接管，选择器不会出现空窗，正在跑的任务也不会因为路由换主而中断。
 
-> **注意：交接时只删配置，不要用“删除提供商”。** 只移除 `cordis.patch.yml` 里 `llm-pi-ai` 的 `providers.opencode-go` 段，`$DSH_HOME/.credentials.yaml` 里的 `OPENCODE_GO_API_KEY` 会原样保留，插件继续用同一引用请求。若在 **设置 → 模型** 里点 **删除提供商**，DSH 会同时删除该凭据；那不是插件安装造成的，而是删除提供商的正常行为（界面有提示）。凭据已被删时，插件会在 `status.json` 的 `error` 里报 `MISSING_CREDENTIAL`；在模型页为 `opencode-go` 保存一次密钥会把凭据写回，但这也会重新声明 provider，需再按上面的方式只清一次配置（密钥保留）。
+交接后 **设置 → 模型** 里的内置 OpenCode Go 行会消失，这是渲染规则而不是配置被删：模型页只列设置文档里仍配置的提供商，而 `llm-pi-ai.providers` 已按约定清空。同一个页面底部会出现本插件的 **OpenCode Go** 卡片，显示实时服务状态与密钥状态，也可以在那里保存密钥。卡片只写凭据，不会把 provider 配置写回 `llm-pi-ai`。同步路径从不写设置，之后的每次刷新也不会动 `cordis.patch.yml` 或凭据。
+
+> **注意：交接时只删配置，不要用“删除提供商”。** 只移除 `cordis.patch.yml` 里 `llm-pi-ai` 的 `providers.opencode-go` 段，`$DSH_HOME/.credentials.yaml` 里的 `OPENCODE_GO_API_KEY` 会原样保留，插件继续用同一引用请求。若在 **设置 → 模型** 里点 **删除提供商**，DSH 会同时删除该凭据；那不是插件安装造成的，而是删除提供商的正常行为（界面有提示）。凭据已被删时，插件会在 `status.json` 的 `error` 里报 `MISSING_CREDENTIAL`；在模型页底部的插件卡片里保存一次密钥即可写回，卡片只写凭据，不会重新声明 provider。
 
 ### 本地开发
 
-改完 `index.js` 或 `lib/` 下的文件后需要重启 DSH：链接安装的本地包必须重启才能换到新的模块代，HMR 不会热加载它。
+改完 `index.js`、`client.js` 或 `lib/` 下的文件后需要重启 DSH：链接安装的本地包必须重启才能换到新的模块代，HMR 不会热加载它。只改了浏览器半时，重启后再刷新页面。
 
 ## 使用
 
@@ -102,7 +105,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | 请求与同步使用的凭据引用 |
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | 请求与同步使用的凭据引用；volatile 字段，模型页卡片直接读当前引用，改动下一次请求即生效，不必重启 |
 | `displayName` | `OpenCode Go` | 选择器里的分组名；路由键固定为 `opencode-go`，不要改 |
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | 模型列表端点 |
 | `refreshHours` | `1` | 成功后的刷新间隔（小时）；`0` 表示每次启动只同步一次 |
@@ -132,6 +135,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 ## 已知边界
 
 - **接管式插件**：`llm-pi-ai` 或 Models 设置页不要再配置 `opencode-go`。占用期间插件会等待而不是报错，但只有对方释放后它才会接管（`status.json` 的 `phase` 为 `route-busy` 即此状态）。
+- **接管后内置行消失是预期行为**：`llm-pi-ai.providers.opencode-go` 为空，DSH 模型页就画不出那一行，但路由照常服务。这条路由在设置页的入口是模型页底部的插件卡片（状态与密钥），卡片只在“插件正在服务该路由且 `llm-pi-ai` 不再配置它”时出现，两个条件缺一个都会隐藏，以免同一路由出现两个入口；卡片可写凭据，不可写 `llm-pi-ai` 配置。
 - **区域限制模型**：部分模型（如 `muse-ember-1.1-free`）带官方 `limited_regions` 标记，网关对不支持的地区返回 `403 RegionError`。插件会把它改写为“当前地区不可用”，不再误报成 API Key / 认证错误。
 - **保留模式下的模型可能已下线**：开启 `keepShippedModels` 后，官方不再提供的模型仍会出现在列表里，选中它会在请求时报上游错误；默认关闭即严格跟随官方。
 - **思考档位是推断**：官方若未公布 `effort` 词汇，新模型使用保守的 `low` / `medium` / `high` 阶梯；某档位被网关拒绝时，改该条目的 `reasoningEfforts` 即可。
@@ -144,6 +148,7 @@ cat ~/.cache/dsh-opencode-sync/status.json
 
 ```text
 index.js           插件入口：路由注册、凭据解析、同步调度、状态文件
+client.js          浏览器半：模型页底部的 OpenCode Go 卡片（实时状态、保存密钥），只写凭据
 lib/models.js      纯函数：官方列表 × 内置目录 → 模型列表（无 harness 依赖，可离线测试）
 lib/store.js       纯函数：列表缓存与状态读写
 cordis.patch.yml   插入 opencode-go-sync 插件行
@@ -155,7 +160,8 @@ icon.svg           插件图标
 设计要点：
 
 - **复用而非重写**：`stream` / `streamSimple` 委托给 `pi-ai` 的 `opencodeGoProvider()`，因此四种协议与 `x-opencode-session` 头不必在本项目里实现一遍；本项目只替换 `getModels()`。
-- **可离线验证**：`lib/` 下的模块不 import 任何 harness 服务，`npm test` 直接用 Node 跑合并与缓存逻辑。
+- **缺失的是入口，不是数据**：同步只改内存里的模型列表和 `~/.cache/dsh-opencode-sync/` 下的缓存，从不写设置文档；接管后设置页少了一行，用底部卡片补上，而不是去写 `llm-pi-ai` 配置。
+- **可离线验证**：`lib/` 下的模块不 import 任何 harness 服务。先 `npm install`（运行时包列为 devDependencies），再 `npm test`；`node:test` 覆盖合并、缓存、区域错误、卡片状态、Remote 拼装、密钥校验、`settings.models.footer` 注册与真实 Host 入口启动。
 - **状态可观测**：任何"列表不对"的问题，先看 `status.json`，再看日志里的 `opencode-go-sync:` 前缀。
 
 ## 隐私

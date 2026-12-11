@@ -53,13 +53,26 @@ throw `DUPLICATE_ADAPTER` into the loader, it reports `phase: route-busy` in
 registration releases it — in the same `llm/adapters-updated` turn, so the
 picker is never empty and a running task keeps its model. Empty the
 `opencode-go` provider under `llm-pi-ai` whenever convenient; do not add it
-again through the Models settings page, configure this route here instead.
+again through the Models settings page.
+
+The hand-over also removes the route's built-in row from the Models page,
+because DSH renders only providers the settings document still configures and
+`llm-pi-ai.providers` is empty by design. That is a missing surface, not deleted
+configuration: the
+sync path never writes settings, and every refresh leaves `cordis.patch.yml`
+and credentials untouched. The plugin ships a browser half (`client.js`) that
+registers one card in the `settings.models.footer` slot. The card appears only
+while this plugin serves the route and `llm-pi-ai` no longer configures it,
+shows the live route state and the API-key state, and lets the user save the
+key. It writes only the credential, never `llm-pi-ai` configuration, so the
+same route never has two Settings entries.
 
 Only edit the config: removing the `providers.opencode-go` block keeps the
 `OPENCODE_GO_API_KEY` credential intact, and the plugin keeps resolving it.
 Using **Delete provider** on the Models page also deletes that credential (DSH's
 normal delete-provider behavior), which would make later requests fail with
-`MISSING_CREDENTIAL` — that is not the install doing it.
+`MISSING_CREDENTIAL` — that is not the install doing it. Saving the key in the
+footer card writes it back without re-declaring the provider.
 
 ## Region errors / 区域限制错误
 
@@ -76,7 +89,7 @@ Row `opencode-go-sync`, all fields optional:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs |
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs; volatile, so the browser half reads the configured reference live and a change reaches the next request without a restart |
 | `displayName` | `OpenCode Go` | route key must stay `opencode-go`; this is the picker label |
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
 | `attempts` | `3` | fetch attempts per sync before the backoff ladder takes over |
@@ -85,6 +98,11 @@ Row `opencode-go-sync`, all fields optional:
 
 ## Limitations / 已知边界
 
+- The built-in OpenCode Go row on the Models page stops rendering after the
+  hand-over: the page lists only configured providers, and this plugin serves
+  the route from its own adapter. The footer card is the replacement surface.
+  It stays hidden while `llm-pi-ai` still configures `opencode-go` or while the
+  route is not served, so the same route never shows twice.
 - Reasoning levels for brand-new models follow the listing's effort
   vocabulary with identity spellings; a model publishing no effort list gets
   the conservative `low`/`medium`/`high` ladder.

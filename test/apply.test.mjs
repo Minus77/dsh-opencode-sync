@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -10,7 +10,12 @@ import test from 'node:test'
 const home = mkdtempSync(join(tmpdir(), 'dsh-opencode-sync-test-'))
 process.env.HOME = home
 
-const { Config, apply, inject, name } = await import('../index.js')
+const { Config, VERSION, apply, inject, name } = await import('../index.js')
+
+test('the recorded version tracks the published manifest', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(VERSION, manifest.version)
+})
 
 /** Minimal Host context: records registrations, owns no real service. */
 function fakeContext() {

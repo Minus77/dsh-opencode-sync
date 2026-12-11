@@ -54,7 +54,7 @@ export const name = 'opencode-go-sync'
 export const inject = ['llm']
 
 /** Plugin version, recorded in the status file and the log lines below. */
-export const VERSION = '1.2.3'
+export const VERSION = '1.3.0'
 
 /** Credential reference used when the plugin row configures none. */
 const DEFAULT_API_KEY_ENV = 'OPENCODE_GO_API_KEY'

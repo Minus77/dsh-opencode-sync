@@ -28,6 +28,7 @@ This plugin takes over the `opencode-go` route and reuses pi-ai's own OpenCode G
 | Merge policy | Curated catalog objects win per id; ids only the gateway knows are built from its metadata |
 | Mirrors the gateway | Models the gateway dropped leave the route; `keepShippedModels: true` keeps installed-catalog entries instead when a stable list matters more |
 | Uninterrupted takeover | While `llm-pi-ai` still owns `opencode-go`, the old route keeps serving; the plugin claims the route in the same event turn that releases it — no restart, no gap |
+| Still in Settings after the hand-over | The built-in OpenCode Go row stops rendering once the plugin owns the route (the Models page lists only providers the settings document configures); a plugin-owned card at the page's footer shows the live and key state and stores the key |
 | Backoff retries | 2 s → 5 s → 15 s → 45 s → 2 min → 5 min → every 15 min until it succeeds |
 | Retained models | `keepShippedModels` defaults to false; set true to keep installed-catalog models the gateway dropped |
 | Last good listing on disk | Serves the cached catalog when offline or blocked instead of a stale snapshot |
@@ -71,11 +72,13 @@ After installing, `~/.dsh/profiles/<profile>/package.json` should look like:
 
 The moment `llm-pi-ai` releases the route (hot reload or next boot), the plugin claims it inside the same `llm/adapters-updated` turn. The picker never empties, and a running task never dies from the hand-over.
 
-> **Remove the config, not the provider.** Delete only the `providers.opencode-go` block under `llm-pi-ai` in `cordis.patch.yml`; the `OPENCODE_GO_API_KEY` credential in `$DSH_HOME/.credentials.yaml` stays, and the plugin keeps using the same reference. Clicking **Delete provider** in **Settings → Models** also deletes that credential — that is DSH's normal delete-provider behavior, not something the plugin install does. If the credential was removed, the plugin reports `MISSING_CREDENTIAL` in `status.json`; saving the key once for `opencode-go` on the Models page writes it back, but that also re-declares the provider, so clear only the config again afterwards (the key stays).
+After the hand-over the built-in OpenCode Go row in **Settings → Models** stops rendering. That is a rendering rule, not deleted configuration: the page lists only providers the settings document still configures, and `llm-pi-ai.providers` is empty by design. A plugin-owned **OpenCode Go** card appears at the bottom of the same page with the live route state and the key state, and it can store the key. The card writes only the credential and never writes a provider back into `llm-pi-ai`. The sync path never writes settings, and later refreshes touch neither `cordis.patch.yml` nor credentials.
+
+> **Remove the config, not the provider.** Delete only the `providers.opencode-go` block under `llm-pi-ai` in `cordis.patch.yml`; the `OPENCODE_GO_API_KEY` credential in `$DSH_HOME/.credentials.yaml` stays, and the plugin keeps using the same reference. Clicking **Delete provider** in **Settings → Models** also deletes that credential — that is DSH's normal delete-provider behavior, not something the plugin install does. If the credential was removed, the plugin reports `MISSING_CREDENTIAL` in `status.json`; saving the key once in the plugin card at the bottom of the Models page writes it back, and the card writes only the credential, so it never re-declares the provider.
 
 ### Local development
 
-After editing `index.js` or anything under `lib/`, restart DSH: a linked local package needs a restart to load a fresh module generation, because HMR does not reload it.
+After editing `index.js`, `client.js` or anything under `lib/`, restart DSH: a linked local package needs a restart to load a fresh module generation, because HMR does not reload it. For a browser-half-only edit, refresh the page after the restart.
 
 ## Usage
 
@@ -103,7 +106,7 @@ Every field of the `opencode-go-sync` row is optional:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs |
+| `apiKeyEnv` | `OPENCODE_GO_API_KEY` | credential reference for requests and syncs; volatile, so the Models card reads the configured reference live and a change reaches the next request without a restart |
 | `displayName` | `OpenCode Go` | picker group label; the route key stays `opencode-go` — do not change it |
 | `modelsUrl` | `https://opencode.ai/inference/go/v1/models` | listing endpoint |
 | `refreshHours` | `1` | hours between refreshes after a success; `0` syncs once per boot |
@@ -132,6 +135,7 @@ A first sync can run before the credentials service is ready, and the network ca
 ## Known limits
 
 - **A take-over plugin**: do not configure an `opencode-go` route in `llm-pi-ai` or on the Models page; registrations would collide. That is the design, not a bug.
+- **The built-in row vanishing is expected**: with `llm-pi-ai.providers.opencode-go` empty, the Models page cannot draw that row, and the route keeps serving. The route's Settings surface is the plugin card at the bottom of the Models page, which appears only while the plugin serves the route and `llm-pi-ai` no longer configures it; either condition missing hides it, so the same route never has two entries. The card writes the credential, never `llm-pi-ai` configuration.
 - **Region-limited models**: some models (e.g. `muse-ember-1.1-free`) carry the gateway's `limited_regions` flag and answer with `403 RegionError` outside supported countries. The plugin rewrites that into a clear “region not available” message instead of a bogus API-key/auth failure.
 - **Thinking levels are inferred** when the gateway publishes no `effort` vocabulary: a new model then gets the conservative `low` / `medium` / `high` ladder. If the gateway rejects a level, edit that entry's `reasoningEfforts`.
 - **An unknown protocol is skipped**: if the gateway publishes a model on a protocol this provider does not serve, that model is skipped and reported in the log and in `skipped` inside `status.json`; the rest of the route keeps working.
@@ -143,6 +147,7 @@ A first sync can run before the credentials service is ready, and the network ca
 
 ```text
 index.js           plugin entry: route registration, credential resolution, sync scheduling, status
+client.js          browser half: the footer card on the Models page (live state, key save); writes the credential only
 lib/models.js      pure functions: gateway listing × installed catalog → model list (no harness deps)
 lib/store.js       pure functions: listing cache and status file
 cordis.patch.yml   the plugin row insert
@@ -154,7 +159,8 @@ icon.svg           plugin icon
 Design notes:
 
 - **Reuse, not reimplementation**: `stream` / `streamSimple` delegate to pi-ai's `opencodeGoProvider()`, so all four protocols and the `x-opencode-session` header need no local copy. Only `getModels()` is replaced.
-- **Offline-testable**: nothing under `lib/` imports a harness service, so `npm test` exercises the merge and cache logic under plain Node.
+- **The missing piece was a surface, not data**: sync touches only the in-memory catalog and the cache under `~/.cache/dsh-opencode-sync/`; it never writes the settings document. After the hand-over the Settings row is gone, so the footer card replaces that surface instead of writing `llm-pi-ai` configuration.
+- **Offline-testable**: nothing under `lib/` imports a harness service. Run `npm install` first (the runtime packages are dev dependencies), then `npm test`; `node:test` covers the merge, the cache, region errors, the card state, the Remote join, key validation, footer registration and a real Host-entry boot.
 - **Observable by default**: for any "the list looks wrong" question, read `status.json` first, then grep the log for `opencode-go-sync:`.
 
 ## Privacy
