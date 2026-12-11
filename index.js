@@ -56,9 +56,16 @@ export const inject = ['llm']
 /** Plugin version, recorded in the status file and the log lines below. */
 export const VERSION = '1.2.3'
 
+/** Credential reference used when the plugin row configures none. */
+const DEFAULT_API_KEY_ENV = 'OPENCODE_GO_API_KEY'
+
 export const Config = z.object({
-  /** Credential reference resolved per request and for each refresh. */
-  apiKeyEnv: z.string().default('OPENCODE_GO_API_KEY'),
+  /**
+   * Credential reference resolved per request and for each refresh. Volatile so
+   * the browser half can read the configured reference from the settings
+   * document and offer the key there, without restarting the plugin.
+   */
+  apiKeyEnv: z.string().default(DEFAULT_API_KEY_ENV).volatile(),
   /** Picker group label; the route key itself stays `opencode-go`. */
   displayName: z.string().default('OpenCode Go'),
   /** Live listing endpoint the catalog syncs from. */
@@ -87,8 +94,19 @@ const ROUTE_RETRY_MS = 10_000
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 export function apply(ctx, config) {
-  const apiKeyEnv = config.apiKeyEnv
+  // Volatile field: read it at use sites so a live edit reaches the next
+  // request, and fall back to the default if a Host hands back a plain value.
+  const readApiKeyEnv = () => {
+    const field = config.apiKeyEnv
+    const value = typeof field?.get === 'function' ? field.get() : field
+    return typeof value === 'string' && value.length > 0 ? value : DEFAULT_API_KEY_ENV
+  }
   const displayName = config.displayName
+  // The plugin's own surface is the Models-page footer card, so the generic
+  // auto-generated settings page for this namespace is suppressed.
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+  })
   const modelsUrl = config.modelsUrl
   const refreshMs = Math.max(Number(config.refreshHours) || 0, 0) * 3_600_000
   const attemptLimit = Math.max(Number(config.attempts) || 1, 1)
@@ -135,7 +153,7 @@ export function apply(ctx, config) {
   const makeProfile = (piProvider) => ({
     provider: ROUTE,
     displayName,
-    apiKeyEnv,
+    apiKeyEnv: readApiKeyEnv(),
     headers: {},
     streamIdleTimeoutMs: 300_000,
     maxRequestImageBytes: 20 * 1024 * 1024,
@@ -194,15 +212,16 @@ export function apply(ctx, config) {
   const profiles = () => profilesMap
 
   const resolveApiKey = async (provider) => {
+    const ref = readApiKeyEnv()
     const credentials = ctx.get('credentials')
     const hit = credentials !== undefined
-      ? (await credentials.resolve(apiKeyEnv))?.value
-      : launchEnvironmentOf(ctx).get(apiKeyEnv)?.value
+      ? (await credentials.resolve(ref))?.value
+      : launchEnvironmentOf(ctx).get(ref)?.value
     if (typeof hit === 'string' && hit.length > 0) {
-      return assertUsableApiKey(hit, name, apiKeyEnv)
+      return assertUsableApiKey(hit, name, ref)
     }
     throw new LlmError(
-      `${name}: no credential for route "${provider}"; ${apiKeyEnv} is not set — store it through`
+      `${name}: no credential for route "${provider}"; ${ref} is not set — store it through`
       + ' the credentials service or export it, or change the plugin\'s apiKeyEnv',
       'MISSING_CREDENTIAL',
     )
