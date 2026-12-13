@@ -223,7 +223,13 @@ window.__ModuleLoader__.load({
 
     /** Render the card, or nothing while it does not apply. */
     function OpenCodeGoCard({ controller, t }) {
-      const snapshot = useSyncExternalStore(controller.store.subscribe, controller.store.getSnapshot)
+      const snapshot = useSyncExternalStore(
+        controller.store.subscribe,
+        controller.store.getSnapshot,
+        // Server rendering has no subscription to wait on; the current snapshot
+        // is the whole truth there, and the Host renders this card client-side.
+        controller.store.getSnapshot,
+      )
       const [typed, setTyped] = React.useState('')
       React.useEffect(() => { void controller.load() }, [])
       const state = snapshot.state
@@ -343,9 +349,11 @@ window.__ModuleLoader__.load({
     return {
       name: NS,
       inject: ['slots', 'locale', 'remote', 'remote.llm', 'remote.credentials', 'remote.settings'],
-      // Exposed for tests: the card's decision logic and its Remote join.
+      // Exposed for tests: the card's decision logic, its Remote join, and the
+      // component itself, so a render regression fails a test rather than a slot.
       settingsCardState,
       createController,
+      OpenCodeGoCard,
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, LOCALES), `${NS}: copy dictionaries`)
         const t = ctx.locale.bind(NS)
