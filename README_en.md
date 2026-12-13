@@ -72,7 +72,7 @@ After installing, `~/.dsh/profiles/<profile>/package.json` should look like:
 
 The moment `llm-pi-ai` releases the route (hot reload or next boot), the plugin claims it inside the same `llm/adapters-updated` turn. The picker never empties, and a running task never dies from the hand-over.
 
-After the hand-over the built-in OpenCode Go row in **Settings → Models** stops rendering. That is a rendering rule, not deleted configuration: the page lists only providers the settings document still configures, and `llm-pi-ai.providers` is empty by design. A plugin-owned **OpenCode Go** card appears at the bottom of the same page with the live route state and the key state, and it can store the key. The card writes only the credential and never writes a provider back into `llm-pi-ai`. The sync path never writes settings, and later refreshes touch neither `cordis.patch.yml` nor credentials.
+After the hand-over the built-in OpenCode Go row in **Settings → Models** stops rendering. That is a rendering rule, not deleted configuration: the page lists only providers the settings document still configures, and `llm-pi-ai.providers` is empty by design. A plugin-owned **OpenCode Go** card appears at the bottom of the same page with a route-ownership hint and the key state, and it can store the key. The card writes only the credential and never writes a provider back into `llm-pi-ai`. The sync path never writes settings, and later refreshes touch neither `cordis.patch.yml` nor credentials.
 
 > **Remove the config, not the provider.** Delete only the `providers.opencode-go` block under `llm-pi-ai` in `cordis.patch.yml`; the `OPENCODE_GO_API_KEY` credential in `$DSH_HOME/.credentials.yaml` stays, and the plugin keeps using the same reference. Clicking **Delete provider** in **Settings → Models** also deletes that credential — that is DSH's normal delete-provider behavior, not something the plugin install does. If the credential was removed, the plugin reports `MISSING_CREDENTIAL` in `status.json`; saving the key once in the plugin card at the bottom of the Models page writes it back, and the card writes only the credential, so it never re-declares the provider.
 
@@ -160,7 +160,7 @@ Design notes:
 
 - **Reuse, not reimplementation**: `stream` / `streamSimple` delegate to pi-ai's `opencodeGoProvider()`, so all four protocols and the `x-opencode-session` header need no local copy. Only `getModels()` is replaced.
 - **The missing piece was a surface, not data**: sync touches only the in-memory catalog and the cache under `~/.cache/dsh-opencode-sync/`; it never writes the settings document. After the hand-over the Settings row is gone, so the footer card replaces that surface instead of writing `llm-pi-ai` configuration.
-- **Offline-testable**: nothing under `lib/` imports a harness service. Run `npm install` first (the runtime packages are dev dependencies), then `npm test`; `node:test` covers the merge, the cache, region errors, the card state, the Remote join, key validation, footer registration and a real Host-entry boot.
+- **Offline-testable**: nothing under `lib/` imports a harness service. Run `npm install` first (the runtime packages are dev dependencies), then `npm test`; `node:test` covers the merge, the cache, region errors, the card state, the Remote join, key validation, footer registration and a Host-entry boot against a stub context.
 - **Observable by default**: for any "the list looks wrong" question, read `status.json` first, then grep the log for `opencode-go-sync:`.
 
 ## Privacy

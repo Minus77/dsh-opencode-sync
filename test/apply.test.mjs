@@ -10,7 +10,25 @@ import test from 'node:test'
 const home = mkdtempSync(join(tmpdir(), 'dsh-opencode-sync-test-'))
 process.env.HOME = home
 
+// The boot tick must never reach the real gateway: a test run stays offline and
+// deterministic, and a live request would also write a cache the next test
+// reads. A valid listing lets a boot sync succeed, so `refreshHours: 0`
+// schedules no retry and leaves no timer running into the next test.
+let fetchCalls = 0
+globalThis.fetch = async () => {
+  fetchCalls += 1
+  return {
+    ok: true,
+    async json() {
+      return { data: [{ id: 'glm-5.4', type: 'chat', name: 'GLM 5.4', recommended_api: 'chat-completions' }] }
+    },
+  }
+}
+
 const { Config, VERSION, apply, inject, name } = await import('../index.js')
+
+const statusPath = join(home, '.cache', 'dsh-opencode-sync', 'status.json')
+const readStatus = () => JSON.parse(readFileSync(statusPath, 'utf8'))
 
 test('the recorded version tracks the published manifest', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -18,7 +36,7 @@ test('the recorded version tracks the published manifest', async () => {
 })
 
 /** Minimal Host context: records registrations, owns no real service. */
-function fakeContext() {
+function fakeContext({ resolveKey } = {}) {
   const effects = []
   const listeners = []
   let registered
@@ -27,7 +45,9 @@ function fakeContext() {
     fiber: {},
     logger: { info() {}, warn() {}, debug() {}, error() {} },
     get: (service) => {
-      if (service === 'credentials') return { resolve: async () => ({ value: 'test-key' }) }
+      if (service === 'credentials') {
+        return { resolve: async (ref) => (resolveKey === undefined ? { value: 'test-key' } : resolveKey(ref)) }
+      }
       return undefined
     },
     inject: (services, callback) => {
@@ -44,7 +64,7 @@ function fakeContext() {
       effects.push({ label, dispose: body() })
       return () => {}
     },
-    on: (event, listener) => { listeners.push({ event, listener }) },
+    on: (event, listener) => { listeners.push({ event, listener }); return () => {} },
     emit: () => {},
     llm: {
       registerAdapter: (routes, adapter) => {
@@ -58,7 +78,7 @@ function fakeContext() {
   return { ctx, effects, listeners, registered: () => registered, settingsConfigured: () => settingsConfigured }
 }
 
-test('the entry still owns the route with a volatile credential reference', async () => {
+test('the entry still owns the route and suppresses the generic settings page', async () => {
   assert.equal(name, 'opencode-go-sync')
   assert.deepEqual(inject, ['llm'])
   const { ctx, effects, listeners, registered, settingsConfigured } = fakeContext()
@@ -77,6 +97,23 @@ test('the adapter serves the installed catalog before any sync lands', async () 
   const models = await registered().adapter.listModels('opencode-go')
   assert.ok(models.length > 0, 'the shipped catalog is served while the gateway is unreachable')
   for (const model of models) assert.equal(model.provider, 'opencode-go')
+})
+
+test('the credential reference is re-read on every attempt, not captured once', async () => {
+  const { ctx } = fakeContext({ resolveKey: () => undefined })
+  const config = Config({ refreshHours: 0, attempts: 1, apiKeyEnv: 'FIRST_KEY' })
+  const before = fetchCalls
+  apply(ctx, config)
+  // The boot attempt fails fast on the missing credential; no network call.
+  await new Promise((resolve) => { setTimeout(resolve, 150) })
+  assert.match(readStatus().error, /FIRST_KEY/)
+  assert.equal(fetchCalls, before, 'a missing credential fails before the gateway request')
+
+  // A live settings edit replaces the volatile value; the retry ladder re-reads it.
+  config.apiKeyEnv[Symbol.for('cosmokit.volatile.write')]('SECOND_KEY')
+  await new Promise((resolve) => { setTimeout(resolve, 2_400) })
+  assert.match(readStatus().error, /SECOND_KEY/)
+  assert.doesNotMatch(readStatus().error, /FIRST_KEY/)
 })
 
 test.after(() => { rmSync(home, { recursive: true, force: true }) })

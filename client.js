@@ -50,6 +50,8 @@ window.__ModuleLoader__.load({
         'invalid': 'Enter a key without spaces, quotes, or an NAME= prefix.',
         'loadFailed': 'Could not read the model settings state: {error}',
         'refresh': 'Recheck',
+        'readOnly': 'This key store is read-only, so it can be shown but not changed here.',
+        'keyUnavailable': 'Key state is unavailable right now: {error}',
       },
       zh: {
         'title': 'OpenCode Go',
@@ -65,6 +67,8 @@ window.__ModuleLoader__.load({
         'invalid': '密钥不能包含空格、引号，也不能是 NAME= 形式。',
         'loadFailed': '无法读取模型设置状态：{error}',
         'refresh': '重新检查',
+        'readOnly': '当前密钥存储为只读，只能显示，不能在这里修改。',
+        'keyUnavailable': '暂时无法读取密钥状态：{error}',
       },
     }
 
@@ -110,6 +114,9 @@ window.__ModuleLoader__.load({
         keyConfigured: credential?.configured === true,
         masked: typeof credential?.masked === 'string' ? credential.masked : undefined,
         writable: credential?.writable === true,
+        // An unread or absent credential entry states no write policy, so the
+        // key field stays usable; only a confirmed read-only store disables it.
+        canWrite: credential === undefined || credential.writable === true,
       }
     }
 
@@ -146,9 +153,13 @@ window.__ModuleLoader__.load({
      */
     function createController(ctx) {
       const store = createStore({
-        status: 'loading', state: undefined, error: undefined, busy: false, notice: undefined,
+        status: 'loading', state: undefined, error: undefined, credentialError: undefined,
+        busy: false, notice: undefined,
       })
+      // Latest load wins: an older answer must not publish over a newer one.
+      let generation = 0
       const load = async () => {
+        const current = ++generation
         try {
           const [providers, settings] = await Promise.all([
             ctx.remote.llm.listProviders(),
@@ -161,15 +172,31 @@ window.__ModuleLoader__.load({
             providers: providers.value,
             credential: undefined,
           })
-          const credentials = await ctx.remote.credentials.describe([draft.ref])
-          if (!credentials.ok) throw new Error(credentials.error.message)
-          const state = settingsCardState({
-            namespaces: settings.value.namespaces,
-            providers: providers.value,
-            credential: credentials.value[draft.ref],
+          // The credential read is enrichment, not the card's reason to exist:
+          // a read-only or temporarily unreachable store must not hide the
+          // route's only Settings surface.
+          let credential
+          let credentialError
+          try {
+            const credentials = await ctx.remote.credentials.describe([draft.ref])
+            if (!credentials.ok) throw new Error(credentials.error.message)
+            credential = credentials.value[draft.ref]
+          } catch (error) {
+            credentialError = String(error?.message ?? error)
+          }
+          if (current !== generation) return
+          store.update({
+            status: 'ready',
+            state: settingsCardState({
+              namespaces: settings.value.namespaces,
+              providers: providers.value,
+              credential,
+            }),
+            error: undefined,
+            credentialError,
           })
-          store.update({ status: 'ready', state, error: undefined })
         } catch (error) {
+          if (current !== generation) return
           store.update({ status: 'error', error: String(error?.message ?? error) })
         }
       }
@@ -201,8 +228,22 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { void controller.load() }, [])
       const state = snapshot.state
       if (snapshot.status === 'error') {
-        return h('p', { role: 'alert', style: { color: 'var(--dsw-alias-label-error, #c0392b)', fontSize: 12.5 } },
-          t('loadFailed').replace('{error}', () => snapshot.error ?? ''))
+        return h('div', { role: 'alert', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
+          h('span', { style: { color: 'var(--dsw-alias-label-error, #c0392b)', fontSize: 12.5 } },
+            t('loadFailed').replace('{error}', () => snapshot.error ?? '')),
+          h('button', {
+            type: 'button',
+            onClick: () => { void controller.load() },
+            style: {
+              padding: '4px 10px',
+              borderRadius: 8,
+              border: '1px solid var(--dsw-alias-border-l2)',
+              background: 'var(--dsw-alias-bg-layer-2)',
+              color: 'var(--dsw-alias-label-primary)',
+              fontSize: 12,
+              cursor: 'pointer',
+            },
+          }, t('refresh')))
       }
       if (state === undefined || state.visible !== true) return null
       const notice = snapshot.notice === undefined
@@ -211,6 +252,7 @@ window.__ModuleLoader__.load({
           : snapshot.notice === 'invalid' ? t('invalid')
             : snapshot.notice
       const keyText = typed.trim()
+      const disabled = snapshot.busy || state.canWrite !== true
       return h('section', {
         'aria-label': t('title'),
         style: {
@@ -254,7 +296,7 @@ window.__ModuleLoader__.load({
           'aria-label': t('keyLabel'),
           placeholder: t('keyPlaceholder'),
           value: typed,
-          disabled: snapshot.busy,
+          disabled,
           onChange: (event) => { setTyped(event.target.value) },
           style: {
             flex: '1 1 220px',
@@ -269,9 +311,12 @@ window.__ModuleLoader__.load({
         }),
         h('button', {
           type: 'button',
-          disabled: snapshot.busy || keyText.length === 0,
+          disabled: disabled || keyText.length === 0,
           onClick: () => {
-            void controller.save(keyText).then(() => { setTyped('') })
+            void controller.save(keyText).then(() => {
+              // Keep the draft when the save was refused; only a stored key clears.
+              if (controller.store.getSnapshot().notice === 'saved') setTyped('')
+            })
           },
           style: {
             padding: '6px 12px',
@@ -280,9 +325,16 @@ window.__ModuleLoader__.load({
             background: 'var(--dsw-alias-bg-layer-2)',
             color: 'var(--dsw-alias-label-primary)',
             fontSize: 12.5,
-            cursor: snapshot.busy ? 'default' : 'pointer',
+            cursor: disabled ? 'default' : 'pointer',
           },
         }, snapshot.busy ? t('saving') : t('save'))),
+      state.canWrite === true
+        ? null
+        : h('p', { style: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } }, t('readOnly')),
+      snapshot.credentialError === undefined
+        ? null
+        : h('p', { role: 'status', style: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' } },
+          t('keyUnavailable').replace('{error}', () => snapshot.credentialError)),
       notice === undefined
         ? null
         : h('p', { role: 'status', style: { margin: 0, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, notice))
@@ -302,9 +354,16 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const refresh = () => { void controller.load() }
           const disposers = []
+          const keep = (dispose) => { if (typeof dispose === 'function') disposers.push(dispose) }
+          // A reconnect replays nothing, so the card re-reads its own facts.
+          try {
+            keep(ctx.on('connection/reset', refresh))
+          } catch {
+            // Older Hosts may not expose the event; the pushed invalidations still cover it.
+          }
           for (const event of ['llm/adapters-updated', 'settings/document-updated', 'credentials/reference-updated', 'credentials/record-updated']) {
             try {
-              disposers.push(ctx.remote.$on(event, refresh))
+              keep(ctx.remote.$on(event, refresh))
             } catch {
               // An older Host may not forward one of these; the card still loads on mount.
             }

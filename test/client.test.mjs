@@ -97,8 +97,14 @@ test('a malformed namespace list never throws', () => {
 })
 
 /** Fake client context whose Remote calls are recorded. */
-function fakeContext({ piAiProviders = {}, providers = liveProviders, credential = { configured: true, writable: true } } = {}) {
+function fakeContext({
+  piAiProviders = {},
+  providers = liveProviders,
+  credential = { configured: true, writable: true },
+  credentialFailure,
+} = {}) {
   const calls = []
+  const events = []
   const namespaces = [piAiNamespace(piAiProviders), pluginNamespace('OPENCODE_GO_API_KEY')]
   const ok = (value) => ({ ok: true, value })
   const ctx = {
@@ -106,16 +112,20 @@ function fakeContext({ piAiProviders = {}, providers = liveProviders, credential
       llm: { listProviders: async () => ok(providers) },
       settings: { describe: async () => ok({ namespaces }) },
       credentials: {
-        describe: async (refs) => ok(Object.fromEntries(refs.map((ref) => [ref, credential]))),
+        describe: async (refs) => {
+          if (credentialFailure !== undefined) return { ok: false, error: { message: credentialFailure } }
+          return ok(Object.fromEntries(refs.map((ref) => [ref, credential])))
+        },
         set: async (ref, value) => { calls.push({ kind: 'set', ref, value }); return ok({}) },
       },
-      $on: () => () => {},
+      $on: (event) => { events.push(event); return () => {} },
     },
     locale: { register: () => () => {}, bind: () => (key) => key },
     effect: (body) => { const dispose = body(); return dispose },
+    on: (event) => { events.push(event); return () => {} },
     slots: { inject: (_name, register) => register(), register: (options) => options },
   }
-  return { ctx, calls }
+  return { ctx, calls, events }
 }
 
 test('loading joins the registry, the settings document, and the credential', async () => {
@@ -156,8 +166,49 @@ test('a failed Remote read is reported instead of thrown', async () => {
   assert.match(store.getSnapshot().error, /offline/)
 })
 
-test('apply registers one footer card and one invalidation effect', () => {
+test('an unreadable credential store still shows the card', async () => {
+  const { ctx } = fakeContext({ credentialFailure: 'store offline' })
+  const { store, load } = mod.createController(ctx)
+  await load()
+  const snapshot = store.getSnapshot()
+  assert.equal(snapshot.status, 'ready', 'the surface survives a credential read failure')
+  assert.equal(snapshot.state.visible, true)
+  assert.match(snapshot.credentialError, /store offline/)
+})
+
+test('a read-only credential store disables writing, an unknown one does not', () => {
+  const readOnly = mod.settingsCardState({
+    namespaces: [piAiNamespace({})],
+    providers: liveProviders,
+    credential: { configured: true, writable: false },
+  })
+  assert.equal(readOnly.canWrite, false)
+
+  const unknown = mod.settingsCardState({
+    namespaces: [piAiNamespace({})],
+    providers: liveProviders,
+    credential: undefined,
+  })
+  assert.equal(unknown.canWrite, true, 'a missing entry states no write policy')
+})
+
+test('a stale load cannot overwrite a newer one', async () => {
+  const pending = []
   const { ctx } = fakeContext()
+  ctx.remote.llm.listProviders = () => new Promise((resolve) => { pending.push(resolve) })
+  const { store, load } = mod.createController(ctx)
+  const first = load()
+  const second = load()
+  assert.equal(pending.length, 2)
+  pending[1]({ ok: true, value: liveProviders })
+  await second
+  pending[0]({ ok: true, value: otherProviders })
+  await first
+  assert.equal(store.getSnapshot().state.live, true, 'the newer answer wins')
+})
+
+test('apply registers one footer card and one invalidation effect', () => {
+  const { ctx, events } = fakeContext()
   const registered = []
   const effects = []
   ctx.slots.inject = (name, register) => {
@@ -174,4 +225,7 @@ test('apply registers one footer card and one invalidation effect', () => {
   assert.equal(registered[0].id, 'dsh-opencode-sync')
   assert.ok(effects.some((entry) => String(entry.label).includes('copy')))
   assert.ok(effects.some((entry) => String(entry.label).includes('invalidations')))
+  assert.ok(events.includes('connection/reset'), 'a reconnect re-reads the card state')
+  assert.ok(events.includes('llm/adapters-updated'))
+  assert.ok(events.includes('settings/document-updated'))
 })

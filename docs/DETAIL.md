@@ -63,7 +63,7 @@ sync path never writes settings, and every refresh leaves `cordis.patch.yml`
 and credentials untouched. The plugin ships a browser half (`client.js`) that
 registers one card in the `settings.models.footer` slot. The card appears only
 while this plugin serves the route and `llm-pi-ai` no longer configures it,
-shows the live route state and the API-key state, and lets the user save the
+shows that this plugin serves the route plus the API-key state, and lets the user save the
 key. It writes only the credential, never `llm-pi-ai` configuration, so the
 same route never has two Settings entries.
 

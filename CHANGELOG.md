@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- The built-in OpenCode Go row no longer disappears from **Settings → Models**
+- The built-in OpenCode Go row is replaced by a plugin-owned card in **Settings → Models**
   after this plugin takes the route. The cause was a missing surface, not
   deleted configuration: taking over leaves `llm-pi-ai.providers` empty by
   design, and DSH renders only providers the settings document still
@@ -17,10 +17,10 @@
 - The plugin ships a browser half (`client.js`) that registers one card in the
   `settings.models.footer` slot. The card appears exactly while this plugin
   serves `opencode-go` and `llm-pi-ai` no longer configures it; it shows the
-  live route state and the API-key state, and stores the key. It writes only
+  that this plugin serves the route plus the API-key state, and stores the key. It writes only
   the credential, never `llm-pi-ai` configuration.
 - 24 `node:test` cases cover the card state, the Remote join, key validation,
-  footer registration, a real Host-entry boot, and the published-manifest
+  footer registration, a Host-entry boot against a stub context, and the published-manifest
   version match. The runtime packages are dev dependencies now, so run
   `npm install` before `npm test`.
 
